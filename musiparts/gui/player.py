@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QIODevice, QObject, QTimer, Signal
-from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+
+try:  # sous Linux, QtMultimedia dépend de bibliothèques système (libva, PulseAudio…)
+    from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+    AUDIO_ERROR = ""
+except ImportError as exc:  # l'application reste utilisable, sans lecture audio
+    QAudioFormat = QAudioSink = QMediaDevices = None
+    AUDIO_ERROR = str(exc)
 
 from musiparts.core.audio import SR
 
@@ -42,11 +48,13 @@ class Player(QObject):
         self.loop: tuple[int, int] | None = None
         self.preview: dict[str, tuple[int, np.ndarray]] = {}   # piste -> (début, segment de remplacement)
         self.playing = False
-        fmt = QAudioFormat()
-        fmt.setSampleRate(SR)
-        fmt.setChannelCount(2)
-        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        self._fmt = fmt
+        self._fmt = None
+        if QAudioFormat is not None:
+            fmt = QAudioFormat()
+            fmt.setSampleRate(SR)
+            fmt.setChannelCount(2)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            self._fmt = fmt
         self._sink: QAudioSink | None = None
         self._src = _MixSource(self)
         self._timer = QTimer(self)
@@ -87,7 +95,7 @@ class Player(QObject):
 
     # ------------------------------------------------------------- transport
     def play(self) -> None:
-        if not self.tracks or self.playing:
+        if not self.tracks or self.playing or self._fmt is None:
             return
         if self.pos >= self.length - 1:
             self.pos = self.loop[0] if self.loop else 0
