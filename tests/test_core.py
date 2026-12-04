@@ -181,3 +181,20 @@ def test_local_import(tmp_path):
     src = audio.save(tmp_path / "in.flac", melody())
     res = import_source(str(src), tmp_path / "out.wav")
     assert res.wav_path.exists() and res.title == "in"
+
+
+def test_streams_redirected_when_missing(monkeypatch, tmp_path):
+    import sys
+
+    from musiparts.__main__ import _ensure_std_streams
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    _ensure_std_streams()
+    print("progression")          # ne doit plus lever « 'NoneType' object has no attribute 'write' »
+    sys.stderr.write("ok\n")
+    import tqdm
+
+    for _ in tqdm.tqdm(range(3)):
+        pass
+    assert (tmp_path / "home" / "logs" / "musiparts.log").exists()
