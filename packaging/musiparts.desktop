@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MusiParts
+Comment=Séparer les pistes d'un morceau et les transcrire en partitions
+Exec=MusiParts
+Icon=musiparts
+Categories=AudioVideo;Audio;Music;
+Terminal=false

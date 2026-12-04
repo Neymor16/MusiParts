@@ -1,0 +1,40 @@
+# -*- mode: python ; coding: utf-8 -*-
+# Construit MusiParts (interface) et musiparts-cli (ligne de commande) dans un même dossier.
+# Utilisation : pyinstaller packaging/musiparts.spec --noconfirm
+import sys
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+
+ROOT = Path(SPECPATH).parent
+ICON = str(ROOT / "packaging" / ("icon.ico" if sys.platform == "win32" else "icon.png"))
+
+datas = [(str(ROOT / "packaging" / "icon.png"), "packaging")]
+binaries = []
+hiddenimports = []
+
+for pkg in ("basic_pitch", "audio_separator", "librosa", "resampy", "imageio_ffmpeg", "verovio", "pretty_midi"):
+    datas += collect_data_files(pkg)
+datas += collect_data_files("music21", excludes=["corpus/**", "**/*.pdf"])
+binaries += collect_dynamic_libs("verovio")
+hiddenimports += collect_submodules("audio_separator")
+hiddenimports += collect_submodules("music21", filter=lambda n: ".test" not in n and "corpus" not in n)
+hiddenimports += ["onnxruntime", "sklearn", "PySide6.QtSvg", "PySide6.QtSvgWidgets", "PySide6.QtMultimedia"]
+
+excludes = ["tensorflow", "tensorboard", "keras", "matplotlib", "tkinter", "IPython", "jupyter", "notebook",
+            "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick3D",
+            "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtGraphs", "pytest", "torchvision"]
+
+a = Analysis([str(ROOT / "packaging" / "launcher.py")], pathex=[str(ROOT)], binaries=binaries, datas=datas,
+             hiddenimports=hiddenimports, excludes=excludes, noarchive=False)
+b = Analysis([str(ROOT / "packaging" / "cli_launcher.py")], pathex=[str(ROOT)], binaries=[], datas=[],
+             hiddenimports=hiddenimports, excludes=excludes, noarchive=False)
+
+pyz_a = PYZ(a.pure)
+pyz_b = PYZ(b.pure)
+
+gui = EXE(pyz_a, a.scripts, [], exclude_binaries=True, name="MusiParts", console=False, icon=ICON,
+          upx=False, version=None)
+cli = EXE(pyz_b, b.scripts, [], exclude_binaries=True, name="musiparts-cli", console=True, icon=ICON, upx=False)
+
+coll = COLLECT(gui, cli, a.binaries, a.datas, b.binaries, b.datas, strip=False, upx=False, name="MusiParts")
