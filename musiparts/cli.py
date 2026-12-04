@@ -1,0 +1,120 @@
+"""Ligne de commande : même moteur que l'interface (utile pour les tests et l'automatisation).
+
+Exemples :
+  MusiParts.exe separer "chanson.mp3" --mode quality
+  MusiParts.exe separer "https://youtu.be/..." --transcrire
+  MusiParts.exe transcrire <dossier_projet> --piste vocals
+  MusiParts.exe journal --export journal.zip
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def _progress(p: float, msg: str) -> None:
+    print(f"[{int(p * 100):3d} %] {msg}", flush=True)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="musiparts", description="MusiParts en ligne de commande")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("separer", help="importer un morceau et séparer ses pistes")
+    s.add_argument("source", help="fichier audio ou lien")
+    s.add_argument("--mode", choices=["fast", "quality"], default="fast")
+    s.add_argument("--dossier", type=Path, help="dossier des projets")
+    s.add_argument("--transcrire", action="store_true", help="transcrire aussi chaque piste")
+
+    t = sub.add_parser("transcrire", help="transcrire les pistes d'un projet")
+    t.add_argument("projet", type=Path)
+    t.add_argument("--piste", action="append", help="clé de piste (vocals, bass…) ; toutes par défaut")
+    t.add_argument("--pdf", action="store_true")
+
+    j = sub.add_parser("journal", help="statistiques et export du journal d'erreurs")
+    j.add_argument("--export", type=Path)
+
+    sub.add_parser("selftest", help="vérifie que les composants embarqués se chargent")
+
+    a = ap.parse_args(argv)
+
+    if a.cmd == "selftest":
+        return selftest()
+
+    if a.cmd == "separer":
+        from musiparts.core.importer import import_source
+        from musiparts.core.project import Project
+        from musiparts.core.separator import SeparationEngine
+        from musiparts.paths import default_projects_dir
+
+        root = a.dossier or default_projects_dir()
+        proj = Project.create(root, "import")
+        res = import_source(a.source, proj.source_wav, _progress)
+        proj.title, proj.source = res.title, res.source
+        proj.save()
+        SeparationEngine().separate(proj, a.mode, _progress)
+        print(f"Projet : {proj.folder}")
+        for st in proj.stems.values():
+            print(f"  - {st.label:10s} {proj.folder / st.file}")
+        if a.transcrire:
+            _transcribe_all(proj, None, pdf=False)
+        return 0
+
+    if a.cmd == "transcrire":
+        from musiparts.core.project import Project
+
+        proj = Project.load(a.projet)
+        _transcribe_all(proj, a.piste, a.pdf)
+        return 0
+
+    if a.cmd == "journal":
+        from musiparts.core.feedback import FeedbackLog
+
+        log = FeedbackLog()
+        print(log.stats())
+        if a.export:
+            print("Exporté :", log.export(a.export))
+        return 0
+    return 1
+
+
+def _transcribe_all(proj, keys, pdf: bool) -> None:
+    from musiparts.core.feedback import FeedbackLog
+    from musiparts.core.transcriber import export_score, learned_params, transcribe
+
+    log = FeedbackLog()
+    for key in keys or list(proj.stems):
+        tr = transcribe(proj, key, learned_params(key, log), _progress)
+        files = export_score(proj, tr)
+        if pdf:
+            from musiparts.core.render import musicxml_to_svgs, svgs_to_pdf
+
+            files["pdf"] = svgs_to_pdf(musicxml_to_svgs(files["musicxml"]), files["musicxml"].with_suffix(".pdf"))
+        for kind, f in files.items():
+            print(f"  {key:8s} {kind:9s} {f}")
+
+
+def selftest() -> int:
+    ok = True
+    checks = [
+        ("ffmpeg", lambda: __import__("musiparts.paths", fromlist=["x"]).ffmpeg_exe()),
+        ("yt-dlp", lambda: __import__("yt_dlp").version.__version__),
+        ("torch", lambda: __import__("torch").__version__),
+        ("audio-separator", lambda: __import__("audio_separator.separator", fromlist=["Separator"]).Separator.__name__),
+        ("basic-pitch", lambda: str(__import__("basic_pitch").ICASSP_2022_MODEL_PATH)),
+        ("music21", lambda: __import__("music21").VERSION_STR),
+        ("verovio", lambda: __import__("verovio").toolkit().getVersion()),
+        ("Qt", lambda: __import__("PySide6").__version__),
+    ]
+    for name, fn in checks:
+        try:
+            print(f"OK   {name:16s} {fn()}")
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            print(f"FAIL {name:16s} {exc!r}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

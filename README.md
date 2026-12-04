@@ -1,3 +1,87 @@
 # MusiParts
 
-Séparation de pistes audio et transcription en partitions.
+Logiciel Windows et Linux qui :
+
+1. **importe un morceau** depuis un lien (YouTube, Instagram, TikTok, SoundCloud, Spotify…) ou un fichier ;
+2. **sépare chaque instrument** détectable (voix, batterie, basse, guitare, piano, autres) ;
+3. te laisse **écouter chaque piste** (solo, muet, volume, boucle) et **signaler les erreurs** sur une zone ;
+4. **propose des corrections** que tu écoutes et compares, puis applique celle que tu gardes ;
+5. **transcrit chaque piste en partition** (PDF, MusicXML, MIDI), avec le même principe de signalement et de correction ;
+6. garde un **journal d'apprentissage** : les corrections qui marchent sont proposées en premier, les réglages
+   s'ajustent, et le journal peut être exporté pour améliorer le logiciel.
+
+Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Python, modèles de calcul, ffmpeg).
+
+![Pistes séparées](docs/pistes.png)
+
+| Partitions | Corrections proposées |
+|---|---|
+| ![Partitions](docs/partitions.png) | ![Corrections](docs/corrections.png) |
+
+## Télécharger
+
+Les versions prêtes à l'emploi sont dans l'onglet **Releases** du dépôt (ou dans les « Artifacts » de l'onglet
+Actions pour la dernière construction) :
+
+- `MusiParts-x.y.z-Windows-Setup.exe` : installeur Windows (pas besoin de droits administrateur) ;
+- `MusiParts-x.y.z-Windows-portable.zip` : version sans installation ;
+- `MusiParts-x.y.z-Linux-x86_64.tar.gz` : décompresser puis lancer `./install-linux.sh` (ou directement `MusiParts/MusiParts`).
+
+Au premier lancement d'une séparation, le modèle (≈ 55 Mo en mode Rapide, ≈ 700 Mo en Haute qualité)
+est téléchargé une fois pour toutes.
+
+## Comment ça marche
+
+| Étape | Outil |
+|---|---|
+| Import par lien | [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg (embarqué). Spotify étant protégé, on lit le titre et l'artiste puis on cherche le morceau sur YouTube. |
+| Séparation | [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) : HT-Demucs 6 pistes (mode Rapide), BS-RoFormer pour la voix + HT-Demucs (Haute qualité) |
+| Corrections de séparation | filtre anti-fuite (masque de Wiener entre deux pistes), recalcul de la zone avec un autre modèle, recalcul plus précis, lissage des artefacts, déplacement vers la bonne piste |
+| Transcription | [Basic Pitch](https://github.com/spotify/basic-pitch) (modèle ONNX) ; batterie : détection d'attaques + classification grosse caisse / caisse claire / charleston |
+| Corrections de partition | recalcul instantané de la zone avec d'autres seuils, octave, une note à la fois, grille rythmique, tempo ×2 / ÷2, édition note par note |
+| Partition | [music21](https://github.com/cuthbertLab/music21) (MusicXML, MIDI) et [Verovio](https://www.verovio.org) (affichage et PDF) |
+| Interface | PySide6 (Qt), thème sombre |
+
+### Ce que « s'améliorer » veut dire
+
+- **Tout de suite** : la zone signalée est recalculée de plusieurs façons, tu choisis à l'oreille.
+- **Au fil des corrections** : MusiParts classe les corrections selon leur taux de succès et rapproche ses réglages
+  (force de l'anti-fuite, seuils de transcription, grille) de ceux que tu valides.
+- **Par l'analyse du journal** : onglet Journal → « Exporter le journal (.zip) ». Le fichier contient les
+  signalements, les choix faits et de courts extraits audio des zones signalées.
+
+Les données sont stockées dans `%APPDATA%\MusiParts` (Windows) ou `~/.local/share/musiparts` (Linux) ;
+les projets dans `Documents\MusiParts`.
+
+## Ligne de commande
+
+```
+musiparts-cli separer "chanson.mp3" --mode quality --transcrire
+musiparts-cli transcrire "<dossier du projet>" --piste vocals --pdf
+musiparts-cli journal --export journal.zip
+musiparts-cli selftest
+```
+
+## Développement
+
+```
+python -m venv .venv && . .venv/bin/activate        # Windows : .venv\Scripts\activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+pip install basic-pitch==0.4.0 --no-deps             # sans TensorFlow
+python -m musiparts                                   # interface
+pytest tests                                          # tests
+pip install -r requirements-build.txt && pyinstaller packaging/musiparts.spec --noconfirm
+```
+
+Chaque push sur `main` construit automatiquement les versions Windows et Linux (GitHub Actions).
+Pour publier une version : créer un tag `v1.0.0` ; les fichiers sont alors joints à une Release.
+
+## Limites connues
+
+- Le calcul se fait sur le processeur : compter 1 à 3 minutes par morceau en mode Rapide, plus en Haute qualité.
+- Les recalculs « avec un autre modèle » d'une zone prennent jusqu'à 2 minutes ; les autres corrections sont instantanées.
+- La transcription est très bonne pour une mélodie ou un piano, moyenne pour des accords denses ou une guitare saturée.
+- Instruments rares (cuivres, cordes…) : regroupés dans « Autres ».
+- Télécharger depuis ces plateformes peut aller contre leurs conditions d'utilisation : usage personnel, sur des
+  morceaux que tu as le droit d'utiliser.
