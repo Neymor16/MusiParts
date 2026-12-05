@@ -15,8 +15,23 @@ hiddenimports = []
 
 for pkg in ("basic_pitch", "audio_separator", "librosa", "resampy", "imageio_ffmpeg", "verovio", "pretty_midi"):
     datas += collect_data_files(pkg)
+datas += [(str(ROOT / "musiparts" / "core" / "tagger" / f), "musiparts/core/tagger")
+          for f in ("class_labels_indices.csv", "LICENSE_EfficientAT.txt")]
+hiddenimports += collect_submodules("musiparts")
+# banque de sons General MIDI (téléchargée par la CI) : la partition est jouée avec le son de l'instrument
+SOUNDS = ROOT / "packaging" / "sounds"
+datas += [(str(f), "sounds") for f in SOUNDS.glob("*") if f.suffix in (".sf2", ".txt")]
+binaries += collect_dynamic_libs("tinysoundfont")
+hiddenimports += ["tinysoundfont"]
 datas += collect_data_files("music21", excludes=["corpus/**", "**/*.pdf"])
 binaries += collect_dynamic_libs("verovio")
+if sys.platform == "win32":
+    try:  # carte graphique AMD / Intel / NVIDIA via DirectML
+        binaries += collect_dynamic_libs("torch_directml")
+        datas += collect_data_files("torch_directml")
+        hiddenimports += ["torch_directml"]
+    except Exception:
+        pass
 hiddenimports += collect_submodules("audio_separator")
 hiddenimports += collect_submodules("music21", filter=lambda n: ".test" not in n and "corpus" not in n)
 hiddenimports += ["onnxruntime", "sklearn", "PySide6.QtSvg", "PySide6.QtSvgWidgets", "PySide6.QtMultimedia"]

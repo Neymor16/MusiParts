@@ -168,3 +168,34 @@ class Player(QObject):
         seg = seg.copy()
         seg[a - pos:b - pos] = rep[a - start:b - start]
         return seg
+
+
+class NotePreview(QObject):
+    """Joue un court son (une note qu'on vient de toucher dans l'éditeur), indépendamment du lecteur."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sink = None
+        self._buf = None
+
+    def play(self, audio: np.ndarray) -> None:
+        if QAudioFormat is None or audio is None or not len(audio):
+            return
+        from PySide6.QtCore import QBuffer, QByteArray
+
+        try:
+            if self._sink is not None:
+                self._sink.stop()
+            fmt = QAudioFormat()
+            fmt.setSampleRate(SR)
+            fmt.setChannelCount(2)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            data = audio if audio.ndim == 2 else np.stack([audio, audio], 1)
+            pcm = (np.clip(data, -1, 1) * 32767).astype(np.int16).tobytes()
+            self._buf = QBuffer(self)
+            self._buf.setData(QByteArray(pcm))
+            self._buf.open(QIODevice.OpenModeFlag.ReadOnly)
+            self._sink = QAudioSink(QMediaDevices.defaultAudioOutput(), fmt, self)
+            self._sink.start(self._buf)
+        except Exception:  # noqa: BLE001 - un aperçu sonore raté ne doit rien bloquer
+            pass

@@ -4,10 +4,33 @@ from __future__ import annotations
 from pathlib import Path
 
 
+import threading
+
+_LOCK = threading.Lock()
+
+
+def _resource_dir() -> str:
+    """Dossier des polices/ressources de Verovio, fixé explicitement (sinon le chemin
+    compilé dans la bibliothèque peut être utilisé et les polices sont introuvables)."""
+    import verovio
+    return str(Path(verovio.__file__).resolve().parent / "data")
+
+
 def musicxml_to_svgs(xml_path: Path, width: int = 2100, scale: int = 40) -> list[str]:
+    with _LOCK:
+        return _musicxml_to_svgs(xml_path, width, scale)
+
+
+def _musicxml_to_svgs(xml_path: Path, width: int, scale: int) -> list[str]:
     import verovio
 
-    tk = verovio.toolkit()
+    res = _resource_dir()
+    try:
+        verovio.setDefaultResourcePath(res)
+    except Exception:
+        pass
+    tk = verovio.toolkit(False)
+    tk.setResourcePath(res)
     tk.setOptions({
         "pageWidth": width,
         "pageHeight": 2970,
@@ -17,8 +40,11 @@ def musicxml_to_svgs(xml_path: Path, width: int = 2100, scale: int = 40) -> list
         "footer": "none",
         "header": "auto",
     })
-    if not tk.loadFile(str(xml_path)):
-        raise RuntimeError("Verovio n'a pas pu lire la partition.")
+    # On lit le fichier nous-mêmes : sous Windows, Verovio n'ouvre pas les chemins avec accents
+    # (ex. C:\Users\Hélène\…), ce qui faisait échouer toutes les partitions.
+    data = Path(xml_path).read_text(encoding="utf-8")
+    if not tk.loadData(data):
+        raise RuntimeError("Verovio n'a pas pu lire la partition (MusicXML refusé).")
     return [qt_friendly(tk.renderToSVG(i)) for i in range(1, tk.getPageCount() + 1)]
 
 

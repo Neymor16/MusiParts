@@ -12,23 +12,23 @@ import numpy as np
 
 from musiparts.core import audio
 
-STEM_INFO = {
-    # clé: (nom affiché, couleur)
-    "vocals": ("Voix", "#ff6b9d"),
-    "drums": ("Batterie", "#ffb547"),
-    "bass": ("Basse", "#7c5cff"),
-    "guitar": ("Guitare", "#3ddc97"),
-    "piano": ("Piano", "#4cc9f0"),
-    "other": ("Autres", "#a0a8c0"),
-}
+from musiparts.core import instruments
+
+
+def _base_instrument(key: str) -> str:
+    base = key.split("_")[0] if key not in instruments.CATALOG else key
+    return base if base in instruments.CATALOG else "other"
 
 
 def stem_label(key: str) -> str:
-    return STEM_INFO.get(key, (key.capitalize(), "#a0a8c0"))[0]
+    """Nom par défaut d'une piste d'après sa clé (sans projet sous la main)."""
+    if key == "vocals_backing":
+        return "Chœurs"
+    return instruments.get(_base_instrument(key)).name
 
 
 def stem_color(key: str) -> str:
-    return STEM_INFO.get(key, (key, "#a0a8c0"))[1]
+    return instruments.get(_base_instrument(key)).color
 
 
 @dataclass
@@ -38,14 +38,29 @@ class Stem:
     model: str = ""
     active_ratio: float = 0.0
     corrections: int = 0
+    instrument: str = ""          # clé du catalogue d'instruments (règle aussi la partition)
+    name: str = ""                # nom choisi par l'utilisateur
+    hidden: bool = False          # piste jugée vide : écartée mais récupérable
+    scores: dict = field(default_factory=dict)   # instruments reconnus dans la piste
+    contains: list = field(default_factory=list)  # instruments entendus dans la piste (vérification)
+    presence: dict = field(default_factory=dict)  # instrument -> [[début, fin], …] en secondes
+    check: str = ""               # "" | ok | renamed:<ancien nom> | unknown | hidden_leak
+
+    @property
+    def inst(self) -> str:
+        return self.instrument or _base_instrument(self.key)
 
     @property
     def label(self) -> str:
-        return stem_label(self.key)
+        if self.name:
+            return self.name
+        if self.key == "vocals_backing":
+            return "Chœurs"
+        return instruments.get(self.inst).name
 
     @property
     def color(self) -> str:
-        return stem_color(self.key)
+        return instruments.get(self.inst).color
 
 
 @dataclass
@@ -56,7 +71,15 @@ class Project:
     created: float = field(default_factory=time.time)
     mode: str = ""
     tempo: float = 0.0
+    tempo_detected: float = 0.0
     beat_offset: float = 0.0
+    time_sig: str = "4/4"
+    key_sharps: int | None = None          # None : tonalité détectée automatiquement
+    detected: dict = field(default_factory=dict)       # instruments reconnus dans le morceau entier
+    moved_to_other: list = field(default_factory=list)  # pistes jouées trop peu, rangées dans « Autres »
+    autofixed: list = field(default_factory=list)       # passages nettoyés automatiquement [piste, début, fin]
+    target_tracks: int = 0                             # nombre de pistes demandé (0 : libre)
+    doubts: dict = field(default_factory=dict)         # piste -> [[début, fin, score], ...]
     stems: dict[str, Stem] = field(default_factory=dict)
     scores: dict[str, dict] = field(default_factory=dict)
 
@@ -93,7 +116,9 @@ class Project:
     @classmethod
     def load(cls, folder: Path) -> "Project":
         data = json.loads((folder / "project.json").read_text(encoding="utf-8"))
-        stems = {k: Stem(**v) for k, v in data.pop("stems", {}).items()}
+        stems = {k: Stem(**{f: x for f, x in v.items() if f in Stem.__dataclass_fields__})
+                 for k, v in data.pop("stems", {}).items()}
+        data = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         return cls(folder=folder, stems=stems, **data)
 
     def save(self) -> None:
@@ -104,6 +129,34 @@ class Project:
         tmp.replace(self.folder / "project.json")
 
     # ---- pistes
+    def visible(self) -> list[str]:
+        return [k for k, s in self.stems.items() if not s.hidden]
+
+    def new_key(self, base: str) -> str:
+        if base not in self.stems:
+            return base
+        i = 2
+        while f"{base}_{i}" in self.stems:
+            i += 1
+        return f"{base}_{i}"
+
+    def add_stem(self, key: str, data: np.ndarray, **fields) -> Stem:
+        rel = f"stems/{key}.flac"
+        audio.save(self.folder / rel, data)
+        st = Stem(key=key, file=rel, active_ratio=round(audio.active_ratio(data), 3), **fields)
+        self.stems[key] = st
+        return st
+
+    def remove_stem(self, key: str) -> None:
+        st = self.stems.pop(key, None)
+        if st:
+            self.history_dir.mkdir(exist_ok=True)
+            src = self.folder / st.file
+            if src.exists():
+                shutil.move(str(src), self.history_dir / f"removed_{key}_{int(time.time() * 1000)}{src.suffix}")
+        self.scores.pop(key, None)
+        self.doubts.pop(key, None)
+
     def load_stem(self, key: str) -> np.ndarray:
         return audio.load(self.stem_path(key))
 

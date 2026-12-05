@@ -26,7 +26,9 @@ class _ChoiceCard(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 10)
         txt = QVBoxLayout()
-        txt.addWidget(label(title, "H2"))
+        t = label(title, "H2", wrap=True)
+        t.setMinimumWidth(120)
+        txt.addWidget(t)
         if subtitle:
             txt.addWidget(label(subtitle, "Small", wrap=True))
         lay.addLayout(txt, 1)
@@ -43,7 +45,7 @@ class _FlagDialogBase(QDialog):
     def __init__(self, title: str, intro: str, errors: dict[str, str], parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumSize(640, 560)
+        self.setMinimumSize(760, 580)
         self.stack = QStackedWidget()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
@@ -67,7 +69,7 @@ class _FlagDialogBase(QDialog):
         self.extra_box = QVBoxLayout()
         l1.addLayout(self.extra_box)
         self.comment = QLineEdit()
-        self.comment.setPlaceholderText("Commentaire (facultatif) : ce que tu entends, ce qui devrait y être…")
+        self.comment.setPlaceholderText("Commentaire (facultatif)")
         l1.addWidget(self.comment)
         l1.addStretch(1)
         row = QHBoxLayout()
@@ -77,6 +79,7 @@ class _FlagDialogBase(QDialog):
         self.search_btn = QPushButton("Chercher des corrections")
         self.search_btn.setObjectName("Primary")
         self.search_btn.clicked.connect(self._search)
+        self.err_group.buttonToggled.connect(self._update_button)
         row.addWidget(cancel)
         row.addWidget(self.search_btn)
         l1.addLayout(row)
@@ -87,9 +90,7 @@ class _FlagDialogBase(QDialog):
         l2 = QVBoxLayout(p2)
         l2.setSpacing(10)
         l2.addWidget(label("Propositions de correction", "H1"))
-        l2.addWidget(label("Écoute chaque proposition (elle tourne en boucle sur la zone), puis garde la meilleure. "
-                           "Ton choix est retenu : les prochaines fois, la correction qui marche le mieux sera "
-                           "proposée en premier.", "Dim", wrap=True))
+        l2.addWidget(label("Écoutez chaque proposition puis gardez la meilleure.", "Dim", wrap=True))
         self.status = label("", "Small")
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -97,6 +98,7 @@ class _FlagDialogBase(QDialog):
         l2.addWidget(self.bar)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         host = QWidget()
         self.cards = QVBoxLayout(host)
         self.cards.setSpacing(8)
@@ -118,6 +120,11 @@ class _FlagDialogBase(QDialog):
         self.stack.addWidget(p2)
         self.worker: Worker | None = None
         self.chosen = None
+
+    def _update_button(self, *_a) -> None:
+        e = self.error_type()
+        self.search_btn.setText({"mixed": "Diviser la piste…", "rename": "Renommer la piste…"}.get(
+            e, "Chercher des corrections"))
 
     def error_type(self) -> str:
         b = self.err_group.checkedButton()
@@ -154,18 +161,19 @@ class _FlagDialogBase(QDialog):
 class SeparationFlagDialog(_FlagDialogBase):
     def __init__(self, project: Project, stem: str, start: float, end: float, engine: SeparationEngine,
                  log: FeedbackLog, player, parent=None):
-        super().__init__(f"Signaler une erreur · {stem_label(stem)}",
+        super().__init__(f"Signaler une erreur · {project.stems[stem].label}",
                          f"Zone sélectionnée : {fmt_time(start)} → {fmt_time(end)}.", SEPARATION_ERRORS, parent)
         self.project, self.stem, self.start, self.end = project, stem, start, end
         self.engine, self.log, self.player = engine, log, player
         self.flag_id: int | None = None
+        self.special: str | None = None
         self._saved = (set(player.solo), player.loop)
 
         self.related_label = label("Quelle autre piste s'entend dedans ?", "H2")
         self.related = QComboBox()
-        for k in project.stems:
+        for k in project.visible():
             if k != stem:
-                self.related.addItem(stem_label(k), k)
+                self.related.addItem(project.stems[k].label, k)
         self.extra_box.addWidget(self.related_label)
         self.extra_box.addWidget(self.related)
         self.err_group.buttonToggled.connect(self._update_related)
@@ -181,6 +189,10 @@ class SeparationFlagDialog(_FlagDialogBase):
 
     def _search(self) -> None:
         err = self.error_type()
+        if err in ("mixed", "rename"):          # traités par des fenêtres dédiées
+            self.special = err
+            self.accept()
+            return
         related = self.related.currentData() if err in ("leak", "wrong_instrument") else None
         strategies = self.log.ranked_strategies(self.stem, err, STRATEGIES_FOR_ERROR[err])
         key = f"antileak.{self.stem}.{related}"
@@ -192,7 +204,7 @@ class SeparationFlagDialog(_FlagDialogBase):
             candidates=strategies)
         self._save_clip()
         self.stack.setCurrentIndex(1)
-        self.status.setText("Calcul des propositions… les plus rapides arrivent d'abord.")
+        self.status.setText("Calcul des propositions…")
         self.worker = Worker(lambda progress, emit: self.engine.candidates(
             self.project, self.stem, err, self.start, self.end, related, strategies,
             antileak_strengths=strengths, progress=progress, on_candidate=emit))
@@ -213,11 +225,12 @@ class SeparationFlagDialog(_FlagDialogBase):
 
     def _finished(self, n: int) -> None:
         self.bar.setValue(1000)
-        self.status.setText(f"{n} proposition(s). Écoute-les puis garde la meilleure."
+        self.status.setText(f"{n} proposition(s)"
                             if n else "Aucune proposition n'a pu être calculée pour cette zone.")
 
     def _on_candidate(self, c: Candidate) -> None:
-        touched = ", ".join(stem_label(k) for k in c.changes)
+        touched = ", ".join(self.project.stems[k].label if k in self.project.stems else stem_label(k)
+                            for k in c.changes)
         self.add_card(c.label, f"Pistes modifiées : {touched}", c)
 
     def _loop_region(self) -> None:
@@ -258,7 +271,8 @@ class TranscriptionFlagDialog(_FlagDialogBase):
 
     def __init__(self, project: Project, tr, start: float, end: float, log: FeedbackLog, player,
                  synth_fn, parent=None):
-        super().__init__(f"Signaler une erreur de partition · {stem_label(tr.stem)}",
+        super().__init__(f"Signaler une erreur de partition · "
+                         f"{project.stems[tr.stem].label if tr.stem in project.stems else stem_label(tr.stem)}",
                          f"Zone sélectionnée : {fmt_time(start)} → {fmt_time(end)}.", TRANSCRIPTION_ERRORS, parent)
         self.project, self.tr, self.start, self.end = project, tr, start, end
         self.log, self.player, self.synth_fn = log, player, synth_fn
@@ -277,7 +291,7 @@ class TranscriptionFlagDialog(_FlagDialogBase):
             end=self.end, error_type=err, comment=self.comment.text(), params_before=asdict(self.tr.params),
             notes_before=len(before))
         self.stack.setCurrentIndex(1)
-        variants = variants_for(err, self.tr.params, self.tr.stem == "drums")
+        variants = variants_for(err, self.tr.params, self.tr.inst == "drums")
 
         def job(progress, emit):
             out = []
@@ -340,10 +354,304 @@ class TranscriptionFlagDialog(_FlagDialogBase):
         self.chosen = item
         inside = [n for n in notes if self.start <= n[0] < self.end]
         self.log.resolve_transcription_flag(self.flag_id, lab, asdict(params), len(inside))
-        learn_from_choice(self.log, self.tr.stem, self.error_type(), params)
+        learn_from_choice(self.log, self.tr.inst, self.error_type(), params)
         self.accept()
 
     def _none(self) -> None:
         if self.flag_id:
             self.log.resolve_transcription_flag(self.flag_id, None, None)
         self.reject()
+
+
+# ---------------------------------------------------------------------- choix des instruments (mode manuel)
+def _instrument_combo(selected: str = "other", include_other: bool = True) -> QComboBox:
+    from musiparts.core import instruments as I
+
+    cb = QComboBox()
+    for group, keys in I.GROUPS:
+        for k in keys:
+            cb.addItem(f"{I.get(k).name}   ·   {group.lower()}", k)
+    if include_other:
+        cb.addItem(I.get("other").name, "other")
+    i = cb.findData(selected)
+    cb.setCurrentIndex(max(0, i))
+    return cb
+
+
+class QualityOptionsDialog(QDialog):
+    """Haute qualité : détection automatique ou instruments choisis, et nombre de pistes voulu (obligatoire)."""
+
+    def __init__(self, last_target: int = 0, last_manual: bool = False, parent=None):
+        from PySide6.QtWidgets import QSpinBox
+
+        super().__init__(parent)
+        self.setWindowTitle("Séparation haute qualité")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(26, 22, 26, 20)
+        lay.setSpacing(10)
+        lay.addWidget(label("Séparation haute qualité", "H1"))
+
+        lay.addSpacing(6)
+        lay.addWidget(label("Instruments", "H2"))
+        self.auto = QRadioButton("Détection automatique (recommandé)")
+        self.manual = QRadioButton("Je choisis les instruments")
+        grp = QButtonGroup(self)
+        grp.addButton(self.auto)
+        grp.addButton(self.manual)
+        (self.manual if last_manual else self.auto).setChecked(True)
+        lay.addWidget(self.auto)
+        lay.addWidget(self.manual)
+
+        lay.addSpacing(10)
+        lay.addWidget(label("Nombre de pistes", "H2"))
+        row = QHBoxLayout()
+        self.count = QSpinBox()
+        self.count.setRange(1, 12)
+        self.count.setSpecialValueText("Choisir…")       # valeur 1 = pas encore choisi
+        self.count.setValue(last_target if last_target >= 2 else 1)
+        self.count.setMinimumWidth(130)
+        self.count.valueChanged.connect(self._update)
+        row.addWidget(self.count)
+        row.addWidget(label("pistes, « Autres » compris", "Dim"))
+        row.addStretch(1)
+        lay.addLayout(row)
+        note = label("MusiParts ne crée pas plus de pistes qu'il ne reconnaît d'instruments distincts : "
+                     "si le morceau en contient moins, vous obtiendrez moins de pistes que demandé.",
+                     "Small", wrap=True)
+        lay.addWidget(note)
+
+        lay.addSpacing(12)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("Annuler")
+        cancel.clicked.connect(self.reject)
+        self.ok = QPushButton("Continuer")
+        self.ok.setObjectName("Primary")
+        self.ok.clicked.connect(self.accept)
+        btns.addWidget(cancel)
+        btns.addWidget(self.ok)
+        lay.addLayout(btns)
+        self._update()
+
+    def _update(self, *_a) -> None:
+        self.ok.setEnabled(self.count.value() >= 2)
+        self.ok.setToolTip("" if self.count.value() >= 2 else "Choisissez le nombre de pistes")
+
+    def values(self) -> tuple[bool, int]:
+        """(choix manuel des instruments, nombre de pistes)"""
+        return self.manual.isChecked(), int(self.count.value())
+
+
+class InstrumentPickerDialog(QDialog):
+    """Mode manuel : l'utilisateur coche les instruments présents (pré-cochés par la reconnaissance)."""
+
+    def __init__(self, detected: dict, suggested: list[str], parent=None):
+        from PySide6.QtWidgets import QCheckBox, QGridLayout
+
+        from musiparts.core import instruments as I
+
+        super().__init__(parent)
+        self.setWindowTitle("Instruments présents")
+        self.setMinimumSize(1000, 520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.addWidget(label("Quels instruments jouent dans ce morceau ?", "H1"))
+        lay.addWidget(label("Les instruments reconnus sont cochés (★). Ce qui n'est pas coché rejoint « Autres ».",
+                            "Dim", wrap=True))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(24)
+        self.boxes: dict[str, QCheckBox] = {}
+        for col, (group, keys) in enumerate(I.GROUPS):
+            grid.addWidget(label(group, "H2"), 0, col)
+            for row, k in enumerate(keys, start=1):
+                score = detected.get(k, 0.0)
+                star = "  ★" if k in suggested and k not in ("vocals", "drums", "bass", "guitar", "piano") else ""
+                if k in ("vocals", "drums", "bass", "guitar", "piano") and k in suggested and score >= I.get(k).threshold * 0.4:
+                    star = "  ★"
+                cb = QCheckBox(I.get(k).name + star)
+                cb.setChecked(k in suggested)
+                cb.setToolTip(f"Indice de reconnaissance : {int(score * 100)} / 100")
+                grid.addWidget(cb, row, col)
+                self.boxes[k] = cb
+        lay.addLayout(grid)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        none = QPushButton("Tout décocher")
+        none.clicked.connect(lambda: [b.setChecked(False) for b in self.boxes.values()])
+        row.addWidget(none)
+        row.addStretch(1)
+        cancel = QPushButton("Annuler")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("Séparer avec ces instruments")
+        ok.setObjectName("Primary")
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        lay.addLayout(row)
+
+    def selected(self) -> list[str]:
+        return [k for k, b in self.boxes.items() if b.isChecked()]
+
+
+class RenameDialog(QDialog):
+    """« Ce n'est pas le bon instrument » : choisir l'instrument réel et, si on veut, un nom libre."""
+
+    def __init__(self, stem, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Renommer la piste")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.addWidget(label(f"Quel instrument est vraiment dans « {stem.label} » ?", "H2"))
+        lay.addWidget(label("L'instrument règle aussi la partition (clé, transposition, une note à la fois…). "
+                            "Ta correction est enregistrée : si la même confusion revient souvent, "
+                            "MusiParts proposera directement le bon nom.", "Dim", wrap=True))
+        self.combo = _instrument_combo(stem.inst)
+        lay.addWidget(self.combo)
+        self.name = QLineEdit(stem.name)
+        self.name.setPlaceholderText("Nom affiché (facultatif), ex. « Violon solo »")
+        lay.addWidget(self.name)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("Annuler")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("Enregistrer")
+        ok.setObjectName("Primary")
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        lay.addLayout(row)
+
+    def result_values(self) -> tuple[str, str]:
+        return self.combo.currentData(), self.name.text()
+
+
+class SplitDialog(QDialog):
+    """« Des instruments sont mélangés » : diviser une piste en partie grave et partie aiguë."""
+
+    def __init__(self, project: Project, key: str, player, parent=None):
+        from PySide6.QtWidgets import QSpinBox
+
+        super().__init__(parent)
+        self.project, self.key, self.player = project, key, player
+        self.parts = None
+        self.worker: Worker | None = None
+        self._saved = (set(player.solo), player.loop)
+        st = project.stems[key]
+        self.setWindowTitle(f"Diviser · {st.label}")
+        self.setMinimumSize(620, 460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.addWidget(label(f"Diviser « {st.label} »", "H1"))
+        lay.addWidget(label("Les notes graves vont dans une piste, les notes aiguës dans l'autre (idéal pour "
+                            "violoncelle + violon, basse + guitare, main gauche + main droite…). Ce qui n'est pas une "
+                            "note (souffle, bruits) reste dans « Autres ».", "Dim", wrap=True))
+        g = QHBoxLayout()
+        lv, hv = QVBoxLayout(), QVBoxLayout()
+        lv.addWidget(label("Partie grave", "H2"))
+        self.low = _instrument_combo("cello")
+        lv.addWidget(self.low)
+        hv.addWidget(label("Partie aiguë", "H2"))
+        self.high = _instrument_combo("violin")
+        hv.addWidget(self.high)
+        g.addLayout(lv)
+        g.addLayout(hv)
+        lay.addLayout(g)
+        r = QHBoxLayout()
+        r.addWidget(label("Limite entre grave et aigu (note MIDI, 60 = do central) :", "Dim"))
+        self.cut = QSpinBox()
+        self.cut.setRange(0, 127)
+        self.cut.setSpecialValueText("auto")
+        self.cut.setValue(0)
+        r.addWidget(self.cut)
+        r.addStretch(1)
+        lay.addLayout(r)
+        self.status = label("", "Small")
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setVisible(False)
+        lay.addWidget(self.status)
+        lay.addWidget(self.bar)
+        lr = QHBoxLayout()
+        self.listen_btns = []
+        for txt, part in (("▶ Grave", "low"), ("▶ Aigu", "high"), ("▶ Reste", "rest")):
+            b = QPushButton(txt)
+            b.setEnabled(False)
+            b.clicked.connect(lambda _=False, p=part: self._listen(p))
+            lr.addWidget(b)
+            self.listen_btns.append(b)
+        stop = QPushButton("■ Stop")
+        stop.clicked.connect(self._stop)
+        lr.addWidget(stop)
+        lr.addStretch(1)
+        lay.addLayout(lr)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        self.calc = QPushButton("Calculer l'aperçu")
+        self.calc.clicked.connect(self._compute)
+        row.addWidget(self.calc)
+        row.addStretch(1)
+        cancel = QPushButton("Annuler")
+        cancel.clicked.connect(self.reject)
+        self.apply_btn = QPushButton("Diviser la piste")
+        self.apply_btn.setObjectName("Primary")
+        self.apply_btn.setEnabled(False)
+        self.apply_btn.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(self.apply_btn)
+        lay.addLayout(row)
+        self.low.currentIndexChanged.connect(self._auto_cut)
+        self.high.currentIndexChanged.connect(self._auto_cut)
+
+    def _auto_cut(self, *_a) -> None:
+        self.parts = None
+        self.apply_btn.setEnabled(False)
+
+    def _compute(self) -> None:
+        from musiparts.core import instruments as I
+        from musiparts.core.actions import preview_split
+
+        lo, hi = self.low.currentData(), self.high.currentData()
+        cut = self.cut.value() or None
+        if cut is None and lo != "other" and hi != "other" and I.get(lo).register < I.get(hi).register:
+            cut = int(round((I.get(lo).register + I.get(hi).register) / 2))
+        self.calc.setEnabled(False)
+        self.bar.setVisible(True)
+        self.worker = Worker(lambda progress, emit: preview_split(self.project, self.key, cut, progress))
+        self.worker.progress.connect(lambda p, m: (self.bar.setValue(int(p * 1000)), m and self.status.setText(m)))
+        self.worker.done.connect(self._ready)
+        self.worker.failed.connect(lambda m: (self.status.setText(f"Erreur : {m}"), self.calc.setEnabled(True)))
+        self.worker.start()
+
+    def _ready(self, parts) -> None:
+        self.parts = parts
+        self.calc.setEnabled(True)
+        self.bar.setVisible(False)
+        self.status.setText(f"{parts['notes']} notes repérées, limite à la note {parts['split']}. "
+                            "Écoutez chaque partie avant de valider.")
+        for b in self.listen_btns:
+            b.setEnabled(True)
+        self.apply_btn.setEnabled(True)
+
+    def _listen(self, part: str) -> None:
+        if not self.parts:
+            return
+        self.player.preview = {self.key: (0, self.parts[part])}
+        self.player.solo = {self.key}
+        self.player.set_loop(None, None)
+        self.player.play()
+
+    def _stop(self) -> None:
+        self.player.pause()
+        self.player.preview = {}
+        self.player.solo, self.player.loop = self._saved
+
+    def choice(self) -> tuple[str, str]:
+        return self.low.currentData(), self.high.currentData()
+
+    def done(self, r: int) -> None:  # noqa: D401
+        self._stop()
+        if self.worker and self.worker.isRunning():
+            self.worker.wait(100)
+        super().done(r)

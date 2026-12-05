@@ -92,3 +92,15 @@ def musescore_exe() -> str | None:
                 if p.exists():
                     return str(p)
     return None
+
+
+SOUNDFONT_NAME = "GeneralUser-GS.sf2"
+
+
+def soundfont_path() -> Path | None:
+    """Banque de sons General MIDI (GeneralUser GS) : embarquée, ou copiée dans le dossier des modèles."""
+    for d in (bundle_dir() / "sounds", bundle_dir() / "packaging" / "sounds", app_data_dir() / "models"):
+        p = d / SOUNDFONT_NAME
+        if p.exists():
+            return p
+    return None

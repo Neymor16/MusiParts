@@ -26,6 +26,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt pytest
           pip install basic-pitch==0.4.0 --no-deps
+          pip install tinysoundfont==0.3.7 --no-deps
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
@@ -55,9 +56,28 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Windows : carte graphique AMD / Intel / NVIDIA via DirectML (torch-directml exige torch 2.4.1)
+            pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+            pip install torch-directml==0.2.5.dev240914
+          else
+            pip install torch --index-url https://download.pytorch.org/whl/cpu
+          fi
           pip install -r requirements.txt -r requirements-build.txt
           pip install basic-pitch==0.4.0 --no-deps
+          # sons des instruments pour le lecteur de partition (sans pyaudio : MusiParts joue le son lui-même)
+          pip install tinysoundfont==0.3.7 --no-deps
+          python -c "import torch; print('torch', torch.__version__)"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python -c "import torch_directml as d; print('DirectML', d.device_count(), [d.device_name(i) for i in range(d.device_count())])" || true
+          fi
+      - name: Banque de sons (GeneralUser GS, licence libre)
+        shell: bash
+        run: |
+          mkdir -p packaging/sounds
+          curl -fL --retry 4 -o packaging/sounds/GeneralUser-GS.sf2 \
+            https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2
+          ls -l packaging/sounds
       - name: Version
         id: v
         shell: bash
@@ -72,7 +92,14 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then ./dist/MusiParts/musiparts-cli.exe selftest; else ./dist/MusiParts/musiparts-cli selftest; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./dist/MusiParts/musiparts-cli.exe selftest
+            # DirectML sur le rendu logiciel de Windows (pas de vraie carte graphique sur GitHub) :
+            # vérifie que le calcul passe par DirectML, ou retombe proprement sur le processeur
+            MUSIPARTS_DML_ANY=1 ./dist/MusiParts/musiparts-cli.exe selftest --separation
+          else
+            ./dist/MusiParts/musiparts-cli selftest --separation
+          fi
       - name: Installeur Windows (Inno Setup)
         if: runner.os == 'Windows'
         env:
@@ -100,6 +127,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/*.exe
             dist/*.zip

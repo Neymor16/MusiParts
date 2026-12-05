@@ -12,6 +12,41 @@ Logiciel Windows et Linux qui :
 
 Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Python, modèles de calcul, ffmpeg).
 
+### Nouveautés de la version 1.3
+
+- **Haute qualité** : avant la séparation, on choisit entre la détection automatique et le choix des instruments,
+  et on indique le **nombre de pistes** voulu. Les pistes les moins présentes rejoignent « Autres » s'il y en a
+  trop ; MusiParts ne crée jamais plus de pistes qu'il ne trouve d'instruments distincts.
+- **Lecteur de partition avec le vrai son de l'instrument** (piano, violoncelle, flûte, batterie…), grâce à la
+  banque de sons libre GeneralUser GS (embarquée).
+- **Éditeur de notes** : double-clic pour ajouter, glisser pour déplacer ou allonger, clic droit pour les options,
+  outil crayon, annuler / rétablir, zoom, aimantation sur la grille rythmique, aperçu sonore de chaque note.
+- **Erreurs de partition expliquées** : chaque cas (rythme impossible à écrire, fichier verrouillé, mémoire,
+  piste vide…) affiche sa cause et la solution, avec un code ; en cas d'échec, une version simplifiée est tentée.
+  Corrige aussi l'échec de toutes les partitions quand le dossier Windows contient des accents.
+- Interface allégée : textes plus courts, détails dans les infobulles.
+
+### Nouveautés de la version 1.1
+
+- **Reconnaissance des instruments** avant la séparation (violon, violoncelle, flûte, saxophone, trompette, orgue,
+  vibraphone… 25 instruments) : plus de piste « Voix » vide sur un morceau instrumental, et « Autres » est
+  renommée d'après ce qu'elle contient.
+- **Mode manuel** : tu coches les instruments présents (pré-cochés par la reconnaissance) ; ce qui n'est pas
+  coché va dans « Autres », et deux instruments coché(s) dans « Autres » sont séparés grave / aigu.
+- **Zones douteuses** surlignées en orange sur les pistes et les partitions, avec « Zone douteuse suivante »,
+  « ✓ C'est bon » et « ⚑ Corriger » (tes réponses ajustent la sensibilité).
+- Nouveaux signalements : **« Des pistes sont mélangées »** (division d'une piste en deux) et **« Ce n'est pas le
+  bon instrument »** (renommage) ; la partition s'adapte à l'instrument (clé, transposition).
+- Menu ••• sur chaque piste : renommer, diviser, fusionner, séparer voix principale / chœurs, détailler la batterie.
+- **Tempo, mesure et tonalité** modifiables à la main sur la page Partitions.
+- **Vérification après séparation** : chaque piste repasse par la reconnaissance d'instruments. Une piste mal
+  nommée par le modèle est renommée (ex. « Guitare » qui contient des violoncelles), une piste qui ne contient
+  que des fuites est écartée, et « Autres » affiche ce qu'elle contient (et où on l'entend).
+- **Téléchargement des modèles fiable** : plusieurs connexions, reprise après coupure, progression en Mo avec
+  vitesse et temps restant ; bouton **Annuler** pour arrêter n'importe quel traitement.
+- **Supprimer** un projet ou tous les projets depuis l'accueil ; un morceau dont la séparation a été annulée
+  peut être relancé d'un clic.
+
 ![Pistes séparées](docs/pistes.png)
 
 | Partitions | Corrections proposées |
@@ -35,7 +70,8 @@ est téléchargé une fois pour toutes.
 | Étape | Outil |
 |---|---|
 | Import par lien | [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg (embarqué). Spotify étant protégé, on lit le titre et l'artiste puis on cherche le morceau sur YouTube. |
-| Séparation | [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) : HT-Demucs 6 pistes (mode Rapide), BS-RoFormer pour la voix + HT-Demucs (Haute qualité) |
+| Séparation | [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) : HT-Demucs 6 pistes (mode Rapide), BS-RoFormer SW 6 pistes (Haute qualité), puis modèle « vents » sur « Autres », partage grave / aigu, vérification des instruments et nettoyage automatique des passages mélangés |
+| Carte graphique | NVIDIA (CUDA) ou, sous Windows, AMD / Intel / NVIDIA via DirectML ; repli automatique sur le processeur |
 | Corrections de séparation | filtre anti-fuite (masque de Wiener entre deux pistes), recalcul de la zone avec un autre modèle, recalcul plus précis, lissage des artefacts, déplacement vers la bonne piste |
 | Transcription | [Basic Pitch](https://github.com/spotify/basic-pitch) (modèle ONNX) ; batterie : détection d'attaques + classification grosse caisse / caisse claire / charleston |
 | Corrections de partition | recalcul instantané de la zone avec d'autres seuils, octave, une note à la fois, grille rythmique, tempo ×2 / ÷2, édition note par note |
