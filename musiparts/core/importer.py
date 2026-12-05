@@ -43,6 +43,9 @@ def _noop(_p: float, _m: str) -> None:
 
 def import_source(source: str, dest_wav: Path, progress: Progress = _noop) -> ImportResult:
     source = source.strip().strip('"')
+    if is_url(source):
+        import html as _html
+        source = _html.unescape(source)      # liens copiés depuis une page : « &amp; » au lieu de « & »
     if is_url(source) or source.startswith("spotify:"):
         if is_spotify(source):
             query = spotify_to_query(source)

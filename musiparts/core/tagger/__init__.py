@@ -80,6 +80,12 @@ def _load():
         from musiparts.paths import models_dir
 
         mn_model.model_dir = str(models_dir())
+        url = mn_model.pretrained_models.get(MODEL_NAME)
+        if url:
+            target = models_dir() / url.rsplit("/", 1)[-1]
+            if not target.exists():
+                from musiparts.core.download import download
+                download(url, target)
         _MODEL = mn_model.get_model(width_mult=1.0, pretrained_name=MODEL_NAME, head_type="mlp",
                                     strides=(2, 2, 2, 2))
         _MODEL.eval()

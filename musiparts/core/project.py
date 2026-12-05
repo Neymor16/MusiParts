@@ -42,6 +42,9 @@ class Stem:
     name: str = ""                # nom choisi par l'utilisateur
     hidden: bool = False          # piste jugée vide : écartée mais récupérable
     scores: dict = field(default_factory=dict)   # instruments reconnus dans la piste
+    contains: list = field(default_factory=list)  # instruments entendus dans la piste (vérification)
+    presence: dict = field(default_factory=dict)  # instrument -> [[début, fin], …] en secondes
+    check: str = ""               # "" | ok | renamed:<ancien nom> | unknown | hidden_leak
 
     @property
     def inst(self) -> str:

@@ -20,6 +20,13 @@ class TrackRow(QFrame):
     selected = Signal(str)
     actionRequested = Signal(str, str, str)      # piste, action, argument
 
+    def set_check(self, text: str, status: str, tooltip: str = "") -> None:
+        color = {"warn": "#ffb547", "renamed": "#7cc4ff", "ok": "#3ddc97"}.get(status, "#a0a8c0")
+        self.check_lab.setText(text)
+        self.check_lab.setStyleSheet(f"color:{color};")
+        self.check_lab.setToolTip(tooltip)
+        self.check_lab.setVisible(bool(text))
+
     def __init__(self, key: str, name: str, color: str, info: str, player, parent=None):
         super().__init__(parent)
         self.setObjectName("TrackRow")
@@ -49,6 +56,10 @@ class TrackRow(QFrame):
         left.addLayout(head)
         self.info = label(info, "Small")
         left.addWidget(self.info)
+        self.check_lab = label("", "Small", wrap=True)
+        self.check_lab.setMaximumWidth(200)
+        self.check_lab.setVisible(False)
+        left.addWidget(self.check_lab)
 
         ctr = QHBoxLayout()
         ctr.setSpacing(6)
@@ -263,6 +274,7 @@ class TracksPage(QWidget):
         for key in vis:
             st = project.stems[key]
             row = TrackRow(key, st.label, st.color, self._info(st), self.player)
+            self._apply_check(row, st)
             row.inst = st.inst
             row.others = [(k, project.stems[k].label) for k in vis if k != key]
             row.wave.set_audio(tracks[key])
@@ -276,6 +288,16 @@ class TracksPage(QWidget):
         self.refresh_doubts()
         self.review_bar.setVisible(False)
         self._on_pos(0.0)
+
+    @staticmethod
+    def _apply_check(row, st) -> None:
+        from musiparts.core import verify as V
+
+        text = V.describe(st)
+        status = ("warn" if st.check == "unknown" else "renamed" if st.check.startswith("renamed:")
+                  else "ok" if st.check == "ok" else "")
+        tip = V.presence_text(st)
+        row.set_check(text, status, ("Où on les entend :\n" + tip) if tip else "")
 
     @staticmethod
     def _info(st) -> str:
@@ -373,6 +395,7 @@ class TracksPage(QWidget):
         if row and self.project and key in self.project.stems:
             row.wave.set_audio(data)
             row.info.setText(self._info(self.project.stems[key]))
+            self._apply_check(row, self.project.stems[key])
 
     def mark(self, key: str, a: float, b: float, color: str) -> None:
         row = self.rows.get(key)

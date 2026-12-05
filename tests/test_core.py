@@ -280,3 +280,37 @@ def test_score_transposition_and_settings(tmp_path):
     low = [(i * 0.5, i * 0.5 + 0.45, 45 + i % 3, 80) for i in range(8)]
     sc = build_score(low, 120, 0, "vocals", preset_for("vocals").params, "T")
     assert isinstance(sc.parts[0].recurse().getElementsByClass(m21.clef.Clef).first(), m21.clef.BassClef)
+
+
+def test_verification_judge():
+    from musiparts.core import verify as V
+
+    # piste « Guitare » qui contient en fait des violoncelles -> renommée
+    sc = {"cello": 0.33, "violin": 0.28, "guitar": 0.07, "bass": 0.22}
+    check, new = V.judge("guitar", "guitar", sc, -30, False)
+    assert check == "renamed:Guitare" and new == "cello"
+    # piste « Piano » qui est un célesta
+    check, new = V.judge("piano", "piano", {"mallets": 0.22, "piano": 0.09}, -30, False)
+    assert new == "mallets"
+    # vraie guitare
+    assert V.judge("guitar", "guitar", {"guitar": 0.4, "violin": 0.05}, -25, False) == ("ok", None)
+    # piste quasi vide : fuites
+    assert V.judge("drums", "drums", {"drums": 0.005, "guitar": 0.03}, -40, False)[0] == "hidden_leak"
+    # « Autres » : jamais renommée par judge, son nom vient de son contenu
+    assert V.judge("other", "other", {"violin": 0.4}, -20, True) == ("ok", None)
+    assert V.other_name(["violin"])[0] == "violin"
+    assert V.other_name(["violin", "flute", "guitar"])[0] == ""
+    assert V.other_name(["violin", "cello"])[0] == "violin"       # même famille (cordes)
+
+
+def test_verify_stem_fills_contains(tmp_path):
+    from musiparts.core import verify as V
+    from musiparts.core.project import Stem
+
+    st = Stem("other", "stems/other.flac")
+    starts = np.array([0.0, 2.5, 5.0])
+    pw = {"violin": np.array([0.5, 0.5, 0.0]), "flute": np.array([0.0, 0.3, 0.4])}
+    V.verify_stem(st, melody(), tag=lambda d: ({"violin": 0.5, "flute": 0.4}, starts, pw))
+    assert st.contains == ["violin", "flute"]
+    assert st.presence["violin"] == [[0.0, 5.0]]
+    assert "violon" in V.describe(st) and "flûte" in V.describe(st)

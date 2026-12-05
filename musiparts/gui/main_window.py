@@ -92,9 +92,14 @@ class MainWindow(QMainWindow):
         self.progress.setFixedWidth(320)
         self.progress.setVisible(False)
         self.pct = label("", "Dim")
+        self.cancel_btn = QPushButton("Annuler")
+        self.cancel_btn.setToolTip("Arrêter le traitement en cours (un téléchargement reprendra où il s'est arrêté)")
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self.cancel_task)
         sb.addWidget(self.status_msg, 1)
         sb.addWidget(self.pct)
         sb.addWidget(self.progress)
+        sb.addWidget(self.cancel_btn)
         right.addWidget(self.status_bar)
         h.addLayout(right, 1)
         self.setCentralWidget(root)
@@ -102,6 +107,8 @@ class MainWindow(QMainWindow):
         self.nav.idClicked.connect(self._go)
         self.home.startRequested.connect(self.start_import)
         self.home.openRequested.connect(self.open_project)
+        self.home.resumeRequested.connect(self.resume_project)
+        self.home.deleteRequested.connect(self.delete_projects)
         self.tracks.flagRequested.connect(self.flag_separation)
         self.tracks.undoRequested.connect(self.undo_stem)
         self.tracks.goScores.connect(lambda: self._go(2))
@@ -136,11 +143,17 @@ class MainWindow(QMainWindow):
         if self.busy:
             QMessageBox.information(self, "Patiente un instant", "Un traitement est déjà en cours.")
             return None
+        from musiparts.core.download import CANCEL
+
+        CANCEL.clear()
         self.busy = True
         self.home.set_busy(True)
         self.status_msg.setText(title)
         self.progress.setValue(0)
         self.progress.setVisible(True)
+        self.cancel_btn.setEnabled(True)
+        self.cancel_btn.setText("Annuler")
+        self.cancel_btn.setVisible(True)
         self.pct.setText("0 %")
         w = Worker(fn)
         w.progress.connect(self._on_progress)
@@ -151,6 +164,9 @@ class MainWindow(QMainWindow):
             self.busy = False
             self.home.set_busy(False)
             self.progress.setVisible(False)
+            self.cancel_btn.setVisible(False)
+            from musiparts.core.download import CANCEL
+            CANCEL.clear()
             self.pct.setText("")
             if w in self.workers:
                 self.workers.remove(w)
@@ -161,17 +177,29 @@ class MainWindow(QMainWindow):
             on_done(res)
 
         def ko(msg):
+            from musiparts.core.download import CANCEL
+
+            cancelled = CANCEL.is_set()
             finish()
-            self.status_msg.setText("Échec")
+            self.status_msg.setText("Annulé" if cancelled else "Échec")
             if on_fail:
                 on_fail(msg)
-            QMessageBox.warning(self, "Un problème est survenu", msg)
+            if not cancelled:
+                QMessageBox.warning(self, "Un problème est survenu", msg)
 
         w.done.connect(ok)
         w.failed.connect(ko)
         self.workers.append(w)
         w.start()
         return w
+
+    def cancel_task(self) -> None:
+        from musiparts.core.download import CANCEL
+
+        CANCEL.set()
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setText("Annulation…")
+        self.status_msg.setText("Annulation en cours…")
 
     def _on_progress(self, p: float, msg: str) -> None:
         self.progress.setValue(int(p * 1000))
@@ -180,15 +208,55 @@ class MainWindow(QMainWindow):
             self.status_msg.setText(msg)
 
     # ------------------------------------------------------------------ import + séparation
-    def start_import(self, source: str, mode: str, manual: bool = False) -> None:
+    def resume_project(self, project: Project) -> None:
+        """Morceau importé mais pas séparé (traitement annulé) : on relance la séparation."""
+        r = QMessageBox.question(self, "Reprendre ce morceau",
+                                 f"« {project.title} » n'a pas encore été séparé.\n\n"
+                                 "Lancer la séparation maintenant (avec le mode choisi sur cette page) ?")
+        if r == QMessageBox.StandardButton.Yes:
+            self.start_import("", self.home.mode(), self.home.manual.isChecked(), existing=project)
+
+    def delete_projects(self, folders: list) -> None:
+        import shutil
+        from pathlib import Path
+
+        n = len(folders)
+        what = "ce projet" if n == 1 else f"ces {n} projets"
+        r = QMessageBox.question(self, "Supprimer", f"Supprimer définitivement {what} (pistes, corrections et "
+                                 "partitions) ?\n\nLe journal d'apprentissage est gardé.")
+        if r != QMessageBox.StandardButton.Yes:
+            return
+        failed = []
+        for f in folders:
+            f = Path(f)
+            if self.project is not None and Path(self.project.folder).resolve() == f.resolve():
+                self.tracks_player.stop()
+                self.scores_player.pause()
+                self.project = None
+                self._update_nav()
+            shutil.rmtree(f, ignore_errors=True)
+            if f.exists():
+                failed.append(f.name)
+        self.home.refresh()
+        if failed:
+            QMessageBox.warning(self, "Suppression incomplète",
+                                "Certains fichiers sont encore utilisés et n'ont pas pu être supprimés :\n"
+                                + "\n".join(failed[:10]) + "\n\nFerme MusiParts puis réessaie.")
+        else:
+            self.status_msg.setText(f"{n} projet(s) supprimé(s)")
+
+    def start_import(self, source: str, mode: str, manual: bool = False, existing: Project | None = None) -> None:
         engine, log = self.engine, self.log
 
         def import_job(progress, emit):
-            title = "Import" if is_url(source) else source
-            proj = Project.create(default_projects_dir(), title.split("/")[-1].split("\\")[-1].rsplit(".", 1)[0])
-            res = import_source(source, proj.source_wav, lambda p, m: progress(p * (0.6 if manual else 0.15), m))
-            proj.title, proj.source = res.title, res.source
-            proj.save()
+            if existing is not None:
+                proj = existing
+            else:
+                title = "Import" if is_url(source) else source
+                proj = Project.create(default_projects_dir(), title.split("/")[-1].split("\\")[-1].rsplit(".", 1)[0])
+                res = import_source(source, proj.source_wav, lambda p, m: progress(p * (0.6 if manual else 0.15), m))
+                proj.title, proj.source = res.title, res.source
+                proj.save()
             if manual:
                 detect_instruments(proj, lambda p, m: progress(0.6 + p * 0.4, m))
                 return proj
@@ -202,8 +270,11 @@ class MainWindow(QMainWindow):
             D.compute_project_doubts(proj, log.doubt_threshold("separation"))
             progress(1.0, "Terminé")
 
+        def failed(_msg):
+            self.home.refresh()     # le morceau importé reste dans la liste : un clic relance la séparation
+
         if not manual:
-            self.run_task("Import du morceau…", import_job, self.open_project)
+            self.run_task("Import du morceau…", import_job, self.open_project, on_fail=failed)
             return
 
         def picked(proj):
@@ -214,9 +285,10 @@ class MainWindow(QMainWindow):
             sel = dlg.selected()
             log.set_pref("last_manual_selection", sel)
             self.run_task("Séparation avec les instruments choisis…",
-                          lambda progress, emit: (separate(proj, sel, progress, 0.0), proj)[1], self.open_project)
+                          lambda progress, emit: (separate(proj, sel, progress, 0.0), proj)[1], self.open_project,
+                          on_fail=failed)
 
-        self.run_task("Import et reconnaissance des instruments…", import_job, picked)
+        self.run_task("Import et reconnaissance des instruments…", import_job, picked, on_fail=failed)
 
     def open_project(self, project: Project, page: int = 1) -> None:
         self.project = project

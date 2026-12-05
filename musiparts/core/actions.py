@@ -27,6 +27,7 @@ def rename_stem(project: Project, key: str, instrument: str, name: str = "", fee
     old_inst, old_label = st.inst, st.label
     st.instrument = instrument
     st.name = name.strip() if name and name.strip() != I.get(instrument).name else ""
+    st.check = "user"             # c'est l'utilisateur qui a tranché
     # la transcription existante doit être refaite avec les réglages du nouvel instrument
     if old_inst != instrument:
         project.scores.pop(key, None)
@@ -49,10 +50,20 @@ def merge_stems(project: Project, src: str, dst: str, feedback=None) -> None:
     project.remove_stem(src)
     project.scores.pop(dst, None)
     project.save()
+    _reverify(project, [dst])
     if feedback is not None:
         feedback.add_separation_flag(project=project.title, stem=src, start=0, end=n / audio.SR,
                                      error_type="merge", related_stem=dst, candidates=["merge"],
                                      chosen='{"strategy": "merge"}', accepted=1)
+
+
+def _reverify(project: Project, keys: list[str]) -> None:
+    from musiparts.core.separator import verify_project
+
+    try:
+        verify_project(project, auto_fix=False, keys=[k for k in keys if k in project.stems])
+    except Exception:  # noqa: BLE001  la vérification est un plus
+        pass
 
 
 def unhide_stem(project: Project, key: str, feedback=None) -> None:
@@ -96,6 +107,7 @@ def apply_split(project: Project, key: str, parts: dict, low_inst: str, high_ins
         project.add_stem("other", rest)
         project.remove_stem(key)
     project.save()
+    _reverify(project, [lo_key, hi_key, "other"])
     if feedback is not None:
         feedback.add_separation_flag(project=project.title, stem=key, start=0, end=len(rest) / audio.SR,
                                      error_type="mixed", related_stem=f"{low_inst}|{high_inst}",

@@ -62,7 +62,7 @@ CATALOG: dict[str, Instrument] = {i.key: i for i in [
     Instrument("organ", "Orgue", "#c77dff", ("Organ", "Electronic organ", "Hammond organ"), "residual", 19, "grand",
                30, 4200, False, 0, 60, 0.12),
     Instrument("synth", "Synthétiseur", "#9d4edd", ("Synthesizer",), "residual", 81, "treble", 30, 4200, False, 0, 64, 0.2),
-    Instrument("mallets", "Vibraphone / xylophone", "#80ffdb", ("Vibraphone", "Marimba, xylophone", "Glockenspiel",
+    Instrument("mallets", "Célesta / vibraphone / xylophone", "#80ffdb", ("Vibraphone", "Marimba, xylophone", "Glockenspiel",
                                                               "Mallet percussion"),
                "residual", 11, "treble", 130, 4200, False, 0, 72, 0.03),
     Instrument("harp", "Harpe", "#caffbf", ("Harp",), "residual", 46, "grand", 30, 3500, False, 0, 60, 0.1),
@@ -80,6 +80,38 @@ GROUPS = [
 ]
 
 MODEL_SOURCES = ("vocals", "drums", "bass", "guitar", "piano")
+
+# Familles : un instrument de la même famille que le nom de la piste ne la contredit pas
+FAMILIES = {
+    "vocals": {"vocals"},
+    "drums": {"drums"},
+    "bass": {"bass", "double_bass"},
+    "guitar": {"guitar", "harp"},
+    "piano": {"piano"},
+    "strings": {"violin", "viola", "cello", "double_bass", "strings"},
+    "woodwinds": {"flute", "clarinet", "sax_alto", "sax_tenor", "woodwinds"},
+    "brass": {"trumpet", "trombone", "horn", "brass"},
+    "keys": {"organ", "synth", "accordion"},
+    "mallets": {"mallets"},
+}
+
+
+def family(key: str) -> set[str]:
+    """Clés « compatibles » avec un instrument (lui-même compris)."""
+    out = {key}
+    for members in FAMILIES.values():
+        if key in members:
+            out |= members
+    if key == "double_bass":
+        out |= {"bass"}
+    return out
+
+
+def family_name(key: str) -> str:
+    for fam, members in FAMILIES.items():
+        if key in members:
+            return fam
+    return key
 
 
 def get(key: str) -> Instrument:

@@ -90,6 +90,9 @@ class _ProgressTracker:
         self.cb = None
 
     def report(self, unit: str, n: int, total: int | None) -> None:
+        from musiparts.core.download import check_cancel
+
+        check_cancel()            # « Annuler » interrompt aussi le calcul
         if not self.cb or not total:
             return
         frac = min(1.0, n / total)
@@ -138,11 +141,59 @@ def _install_tqdm_hook() -> None:
                 yield obj
                 TRACKER.report(getattr(self, "unit", ""), i + 1, total)
 
+    _patch_downloads()
     _tqdm_mod.tqdm = HookedTqdm
     for name, mod in list(sys.modules.items()):
         if name.startswith("audio_separator") and getattr(mod, "tqdm", None) is base:
             setattr(mod, "tqdm", HookedTqdm)
     _HOOKED = True
+
+
+_MODEL_LABELS = {"model_bs_roformer": "BS-RoFormer", "mel_band_roformer": "Mel-RoFormer", "htdemucs": "Demucs",
+                 "MDX23C": "MDX23C", "HP-Wind": "bois", "karaoke": "chœurs"}
+
+
+def _has_gpu() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available() or (getattr(torch.backends, "mps", None)
+                                                  and torch.backends.mps.is_available()))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _patch_downloads() -> None:
+    """Remplace le téléchargement d'audio-separator (une connexion, pas de reprise, 5 min d'attente
+    sans rien recevoir) par le nôtre : parallèle, reprise, délais courts, progression, annulation."""
+    import os as _os
+
+    from audio_separator.separator import Separator
+
+    from musiparts.core.download import download, fmt_progress
+
+    if getattr(Separator, "_musiparts_patched", False):
+        return
+
+    def download_file_if_not_exists(self, url, output_path, verify_checksum=False):
+        if _os.path.isfile(output_path):
+            if not verify_checksum or self.verify_model_file_checksum(output_path):
+                return
+            _os.remove(output_path)
+        name = _os.path.basename(output_path)
+        label = next((v for k, v in _MODEL_LABELS.items() if k.lower() in name.lower()), name)
+        small = name.endswith((".yaml", ".json"))
+
+        def cb(done, total, speed):
+            if TRACKER.cb and not small:
+                TRACKER.cb(TRACKER.lo, fmt_progress(label, done, total, speed))
+
+        download(url, Path(output_path), cb)
+        if verify_checksum and not self.verify_model_file_checksum(output_path):
+            _os.remove(output_path)
+            raise RuntimeError(f"Le fichier téléchargé {name} est abîmé (somme de contrôle incorrecte).")
+
+    Separator.download_file_if_not_exists = download_file_if_not_exists
+    Separator._musiparts_patched = True
 
 
 class SeparationEngine:
@@ -167,6 +218,10 @@ class SeparationEngine:
                 use_soundfile=True,
                 demucs_params={"segment_size": "Default", "shifts": shifts, "overlap": 0.25,
                                "segments_enabled": True},
+                # RoFormer : 2 fenêtres qui se chevauchent au lieu de 4 sans carte graphique
+                # (deux fois plus rapide, différence inaudible)
+                mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": None,
+                             "overlap": None if _has_gpu() else 2, "pitch_shift": 0},
             )
             sep.load_model(model_filename=model)
             self._cache = {key: sep}  # un seul modèle en mémoire à la fois
@@ -179,11 +234,19 @@ class SeparationEngine:
     def run_model(self, model: str, wav: Path, out_dir: Path, shifts: int = 2,
                   progress: Progress | None = None, lo: float = 0.0, hi: float = 1.0) -> dict[str, Path]:
         """Lance un modèle sur un fichier et renvoie {piste: fichier}."""
+        from musiparts.core.download import check_cancel
+
+        check_cancel()
         out_dir.mkdir(parents=True, exist_ok=True)
         if progress:
             TRACKER.start(progress, lo, hi, 1)
         try:
             sep = self._separator(model, shifts, out_dir)
+            if progress:
+                # le message de téléchargement ne doit pas rester affiché pendant le calcul
+                name = next((v for k, v in _MODEL_LABELS.items() if k.lower() in model.lower()), model)
+                progress(lo, f"Séparation avec le modèle {name} en cours…"
+                         + ("" if _has_gpu() else " (sans carte graphique, compte plusieurs minutes)"))
             if progress:   # les modèles Demucs font une passe par « shift » et par sous-modèle
                 n_models = 4 if model == MODEL_4S_FT else 1
                 TRACKER.start(progress, lo, hi, shifts * n_models if model.endswith(".yaml") else 1)
@@ -301,15 +364,7 @@ class SeparationEngine:
                 if len(residual) > 2:
                     names["other"] = "Autres (" + ", ".join(I.get(k).name.lower() for k in pair[1:-1]) + ")"
             elif selected is not None and len(residual) == 1:
-                inst_of["other"] = residual[0]
-                names["other"] = I.get(residual[0]).name
-            elif selected is None:
-                res_keys = [k for k, i in I.CATALOG.items() if i.source == "residual" and k != "other"]
-                best = max(res_keys, key=lambda k: scores["other"].get(k, 0))
-                if scores["other"].get(best, 0) >= I.get(best).threshold:
-                    best = _learned_rename(feedback, best)
-                    inst_of["other"] = best
-                    names["other"] = f"{I.get(best).name} (+ autres)"
+                inst_of["other"] = residual[0]     # confirmé (ou non) par la vérification ci-dessous
 
             progress(0.95, "Enregistrement des pistes…")
             ratios = {k: audio.active_ratio(v) for k, v in stems.items()}
@@ -327,6 +382,10 @@ class SeparationEngine:
                                         active_ratio=round(ratios.get(k, 0.0), 3),
                                         instrument=inst_of.get(k, ""), name=names.get(k, ""),
                                         hidden=k in hidden, scores={a: round(b, 3) for a, b in top.items()})
+
+            # --- vérification : chaque piste contient-elle bien l'instrument dont elle porte le nom ?
+            progress(0.96, "Vérification de l'instrument de chaque piste…")
+            self.verify(project, stems, auto_fix=True, manual=selected is not None, feedback=feedback)
             project.mode = mode + ("+manuel" if selected is not None else "")
             project.save()
             vis = len(project.visible())
@@ -337,6 +396,10 @@ class SeparationEngine:
             return project
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def verify(self, project: Project, stems: dict | None = None, auto_fix: bool = True, manual: bool = False,
+               feedback=None, keys: list[str] | None = None) -> None:
+        verify_project(project, stems, auto_fix, manual, feedback, keys)
 
     def _tag(self, data: np.ndarray) -> dict[str, float]:
         """Instruments reconnus dans une piste (scores 0..1), seulement là où elle joue."""
@@ -461,6 +524,36 @@ def tag_audio(data: np.ndarray) -> dict[str, float]:
     win = int(5 * tagger.SR_TAG)
     act = np.array([audio.rms_db(mono[int(t * tagger.SR_TAG):int(t * tagger.SR_TAG) + win]) > -45 for t in starts])
     return I.detect_scores(probs, tagger.labels(), act if act.any() else None)
+
+
+def verify_project(project: Project, stems: dict | None = None, auto_fix: bool = True, manual: bool = False,
+           feedback=None, keys: list[str] | None = None) -> None:
+    """Reconnaissance d'instrument sur chaque piste après séparation (voir core/verify.py)."""
+    from musiparts.core import instruments as I
+    from musiparts.core import verify as V
+
+    for k in keys or list(project.stems):
+        st = project.stems[k]
+        if st.hidden and k not in (keys or []):
+            continue
+        data = stems[k] if stems is not None and k in stems else project.load_stem(k)
+        was_inst = st.inst
+        V.verify_stem(st, data, auto_fix=auto_fix)
+        if auto_fix and (k == "other" or was_inst == "other" or st.key == "other"):
+            if not st.contains:
+                st.instrument, st.name = "", ""
+                continue
+            inst, _ = V.other_name(st.contains)
+            fam = {I.family_name(x) for x in st.contains}
+            if manual and was_inst not in ("", "other") and fam <= {I.family_name(was_inst)}:
+                st.instrument, st.name = was_inst, ""          # l'instrument coché est bien seul
+            elif inst:
+                st.instrument = _learned_rename(feedback, inst) if not manual else inst
+                st.name = ""
+            else:
+                st.instrument, st.name = "", ""                # plusieurs instruments : « Autres »
+    project.save()
+
 
 
 def _learned_rename(feedback, detected: str) -> str:
