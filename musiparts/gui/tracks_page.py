@@ -88,10 +88,10 @@ class TrackRow(QFrame):
 
         act = QHBoxLayout()
         act.setSpacing(6)
-        self.flag = QPushButton("⚑ Signaler")
+        self.flag = QPushButton("Signaler")
         self.flag.setObjectName("Flag")
         self.flag.setEnabled(False)
-        self.flag.setToolTip("Sélectionne d'abord une zone sur la forme d'onde")
+        self.flag.setToolTip("Sélectionnez d'abord un passage sur la forme d'onde")
         self.flag.clicked.connect(lambda: self.flagRequested.emit(self.key, *self.sel))
         self.undo = QPushButton("↶")
         self.undo.setToolTip("Annuler la dernière correction de cette piste")
@@ -146,7 +146,7 @@ class TrackRow(QFrame):
         has = b > a
         self.flag.setEnabled(has)
         self.flag.setToolTip(f"Signaler une erreur entre {fmt_time(a)} et {fmt_time(b)}" if has
-                             else "Sélectionne d'abord une zone sur la forme d'onde")
+                             else "Sélectionnez d'abord un passage sur la forme d'onde")
         if has:
             self.selected.emit(self.key)
 
@@ -204,15 +204,11 @@ class TracksPage(QWidget):
         transport.addWidget(self.loop)
         root.addLayout(transport)
 
-        root.addWidget(label("Astuce : clique sur une forme d'onde pour te placer, glisse pour sélectionner une zone, "
-                             "puis « ⚑ Signaler » si quelque chose ne va pas. Les bandes orange sont les zones où "
-                             "MusiParts doute : vérifie-les avec « Zone douteuse suivante ». ••• = renommer, diviser, "
-                             "fusionner. S = écouter seule, M = couper.", "Small", wrap=True))
 
         # barre de vérification des zones douteuses
         rv = QHBoxLayout()
         self.doubt_info = label("", "Dim")
-        self.next_doubt = QPushButton("Zone douteuse suivante ›")
+        self.next_doubt = QPushButton("Passage à vérifier suivant")
         self.next_doubt.clicked.connect(self.goto_next_doubt)
         rv.addWidget(self.doubt_info)
         rv.addStretch(1)
@@ -223,9 +219,9 @@ class TracksPage(QWidget):
         rb = QHBoxLayout(self.review_bar)
         rb.setContentsMargins(14, 8, 14, 8)
         self.review_text = label("", "")
-        ok = QPushButton("✓ C'est bon")
+        ok = QPushButton("Correct")
         ok.clicked.connect(lambda: self._review("ok"))
-        fix = QPushButton("⚑ Corriger")
+        fix = QPushButton("Corriger")
         fix.setObjectName("Flag")
         fix.clicked.connect(self._review_fix)
         skip = QPushButton("Passer")
@@ -264,11 +260,15 @@ class TracksPage(QWidget):
         base, _, manual = project.mode.partition("+")
         mode = {"fast": "Rapide", "quality": "Haute qualité"}.get(base, base)
         if manual:
-            mode += ", instruments choisis à la main"
-        sub = f"{len(project.visible())} pistes · mode {mode}"
+            mode += ", instruments choisis"
+        sub = f"{len(project.visible())} pistes  ·  {mode}"
+        target = getattr(project, "target_tracks", 0) or 0
+        if target and len(project.visible()) < target:
+            sub += f"  ·  {target} demandées : pas d'autre instrument distinct trouvé"
+        self.subtitle.setToolTip("")
         moved = getattr(project, "moved_to_other", []) or []
         if moved:
-            sub += " · joué(s) moins de 10 % du temps, rangé(s) dans « Autres » : " + ", ".join(moved)
+            self.subtitle.setToolTip("Regroupé dans « Autres » (joue peu) : " + ", ".join(moved))
         self.subtitle.setText(sub)
         for r in self.rows.values():
             r.setParent(None)
@@ -321,10 +321,10 @@ class TracksPage(QWidget):
         self.hidden_host.setVisible(bool(hidden))
         if not hidden:
             return
-        self.hidden_bar.addWidget(label("Pistes écartées (probablement vides) :", "Small"))
+        self.hidden_bar.addWidget(label("Pistes vides masquées :", "Small"))
         for k in hidden:
             b = QPushButton(f"+ {self.project.stems[k].label}")
-            b.setToolTip("Je me suis trompé : remettre cette piste")
+            b.setToolTip("Afficher à nouveau cette piste")
             b.clicked.connect(lambda _=False, k=k: self.actionRequested.emit(k, "unhide", ""))
             self.hidden_bar.addWidget(b)
         self.hidden_bar.addStretch(1)
@@ -347,12 +347,13 @@ class TracksPage(QWidget):
                 row.wave.marks.append((z[0], z[1], DOUBT_COLOR))
             row.wave.update()
         n = len(zones)
-        txt = f"{n} zone(s) douteuse(s) à vérifier" if n else "Aucune zone douteuse ✓"
+        txt = f"{n} passage(s) à vérifier" if n else ""
         fixed = len(getattr(self.project, "autofixed", []) or []) if self.project else 0
         if fixed:
-            txt += f" · {fixed} passage(s) déjà nettoyé(s) automatiquement (↶ sur une piste pour revenir en arrière)"
+            txt += ("  ·  " if txt else "") + f"{fixed} passage(s) nettoyé(s) automatiquement"
         self.doubt_info.setText(txt)
-        self.next_doubt.setEnabled(n > 0)
+        self.doubt_info.setToolTip("Le bouton ↶ d'une piste annule ses corrections" if fixed else "")
+        self.next_doubt.setVisible(n > 0)
 
     def goto_next_doubt(self) -> None:
         zones = self._doubt_list()
@@ -367,8 +368,7 @@ class TracksPage(QWidget):
         row._on_sel(z[0], z[1])
         self.scroll.ensureWidgetVisible(row)
         self.review_text.setText(f"<b>{self.project.stems[key].label}</b> de {fmt_time(z[0])} à {fmt_time(z[1])} : "
-                                 f"son partagé avec d'autres pistes (doute {int(z[2] * 100)} %). "
-                                 "Écoute en solo : est-ce bien séparé ?")
+                                 "son partagé avec d'autres pistes. Est-il bien séparé ?")
         self.review_bar.setVisible(True)
         self.player.solo = {key}
         for r in self.rows.values():

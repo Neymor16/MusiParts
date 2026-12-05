@@ -28,14 +28,12 @@ class HomePage(QWidget):
         root.setSpacing(16)
 
         root.addWidget(label("Nouveau morceau", "H1"))
-        root.addWidget(label("Colle un lien (YouTube, Instagram, TikTok, SoundCloud, Spotify…) ou dépose un fichier. "
-                             "MusiParts sépare chaque instrument, tu écoutes, tu corriges, puis tu obtiens les partitions.",
-                             "Dim", wrap=True))
+        root.addWidget(label("Importez un morceau depuis un lien ou un fichier audio.", "Dim"))
 
         url_row = QHBoxLayout()
         self.url = QLineEdit()
         self.url.setObjectName("Big")
-        self.url.setPlaceholderText("https://…  (lien d'une vidéo ou d'un titre)")
+        self.url.setPlaceholderText("Lien YouTube, SoundCloud, Instagram, TikTok…")
         self.url.returnPressed.connect(self._start_url)
         paste = QPushButton("Coller")
         paste.clicked.connect(lambda: self.url.setText(QGuiApplication.clipboard().text().strip()))
@@ -61,10 +59,6 @@ class HomePage(QWidget):
             if key == "fast":
                 b.setChecked(True)
         root.addLayout(modes)
-        from PySide6.QtWidgets import QCheckBox
-
-        self.manual = QCheckBox("Ajouter des instruments à la main (seulement s'il en manque : MusiParts cherche déjà tous les instruments)")
-        root.addWidget(self.manual)
         self.device_lab = label("", "Small")
         root.addWidget(self.device_lab)
         from PySide6.QtCore import QTimer
@@ -100,9 +94,8 @@ class HomePage(QWidget):
         self.recent.itemSelectionChanged.connect(self._sel_changed)
         root.addWidget(self.recent, 1)
 
-        root.addWidget(label("Télécharger depuis ces plateformes peut aller contre leurs conditions d'utilisation. "
-                             "Utilise MusiParts pour un usage personnel, sur des morceaux que tu as le droit d'utiliser.",
-                             "Small", wrap=True))
+        root.addWidget(label("Usage personnel uniquement, sur des morceaux que vous avez le droit d'utiliser.",
+                             "Small"))
         self.refresh()
 
     def _show_device(self) -> None:
@@ -112,9 +105,10 @@ class HomePage(QWidget):
             kind, desc = compute_device()
         except Exception:  # noqa: BLE001
             return
-        tip = "" if kind != "cpu" else (" — sans carte graphique reconnue, la Haute qualité est lente "
-                                        "(≈ 4 min par minute de musique)")
-        self.device_lab.setText(f"Calcul sur : {desc}{tip}")
+        self.device_lab.setText(f"Calcul : {desc}")
+        if kind == "cpu":
+            self.device_lab.setToolTip("Aucune carte graphique compatible : la haute qualité demande environ "
+                                       "4 minutes par minute de musique.")
 
     def mode(self) -> str:
         b = self.mode_group.checkedButton()
@@ -150,7 +144,7 @@ class HomePage(QWidget):
     def refresh(self) -> None:
         self.recent.clear()
         for p in list_projects(self.projects_root):
-            stems = ", ".join(p.stems[k].label for k in p.visible()) or "pas encore séparé (clique pour lancer la séparation)"
+            stems = ", ".join(p.stems[k].label for k in p.visible()) or "séparation à lancer"
             date = time.strftime("%d/%m/%Y %H:%M", time.localtime(p.created))
             it = QListWidgetItem(f"{p.title}\n{date} · {stems}")
             it.setToolTip("Double-clic pour ouvrir")
@@ -187,11 +181,11 @@ class HomePage(QWidget):
             self._start_file(path)
 
     def _start_file(self, path: str) -> None:
-        self.startRequested.emit(path, self.mode(), self.manual.isChecked())
+        self.startRequested.emit(path, self.mode(), False)
 
     def _start_url(self) -> None:
         text = self.url.text().strip()
         if text:
-            self.startRequested.emit(text, self.mode(), self.manual.isChecked())
+            self.startRequested.emit(text, self.mode(), False)
         else:
             self._browse()

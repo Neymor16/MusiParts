@@ -461,6 +461,9 @@ def build_score(notes: list[Note], tempo: float, offset: float, inst: str, param
             dur = min(d for d, _, _ in grp)
             disp = sorted({(DRUM_DISPLAY.get(p, (72, None))[0] if drum else p) for _, p, _ in grp})
             el = m21.note.Note(disp[0], quarterLength=dur) if len(disp) == 1 else m21.chord.Chord(disp, quarterLength=dur)
+            for pt in el.pitches:      # une hauteur MIDI arrive avec un bécarre explicite : on le retire,
+                if pt.accidental is not None and pt.accidental.name == "natural":   # makeNotation remet
+                    pt.accidental = None                                            # ceux qui sont utiles
             if drum:
                 heads = {DRUM_DISPLAY.get(p, (72, None))[1] for _, p, _ in grp}
                 if len(disp) == 1 and "x" in heads:
@@ -532,18 +535,50 @@ def _transpose_sharps(sharps: int, semitones: int) -> int:
 
 
 def export_score(project: Project, tr: Transcription, out_dir: Path | None = None) -> dict[str, Path]:
-    """Écrit MIDI + MusicXML pour une piste. Le PDF est fait par l'interface (rendu Verovio)."""
+    """Écrit MIDI + MusicXML pour une piste. Le PDF est fait par l'interface (rendu Verovio).
+
+    Si la mise en partition échoue, on réessaie avec une écriture plus simple (grille plus large,
+    armure fixe) avant d'abandonner avec une erreur expliquée (voir score_errors)."""
+    from musiparts.core.score_errors import ScoreError, empty_notes_error
+
+    if not tr.notes:
+        raise empty_notes_error()
     out_dir = out_dir or project.scores_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
     label = project.stems[tr.stem].label if tr.stem in project.stems else preset_for(tr.inst).name
     base = out_dir / f"{_safe(project.title)} - {_safe(label)}"
     tempo = project.tempo or 120.0
-    midi = to_midi(tr.notes, tempo, project.beat_offset, tr.inst, tr.params, base.with_suffix(".mid"),
-                   time_sig=project.time_sig)
-    score = build_score(tr.notes, tempo, project.beat_offset, tr.inst, tr.params, project.title,
-                        project.time_sig, project.key_sharps, label)
-    xml = Path(score.write("musicxml", fp=str(base.with_suffix(".musicxml"))))
-    return {"midi": midi, "musicxml": xml}
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        midi = to_midi(tr.notes, tempo, project.beat_offset, tr.inst, tr.params, base.with_suffix(".mid"),
+                       time_sig=project.time_sig)
+    except Exception as exc:  # noqa: BLE001
+        raise ScoreError.wrap(exc, "export") from exc
+    key = project.key_sharps
+    attempts = [(tr.params, key, project.time_sig)]
+    if tr.params.grid > 2 or tr.params.grid == 3:
+        attempts.append((replace(tr.params, grid=2), key, project.time_sig))
+    attempts.append((replace(tr.params, grid=1), key if key is not None else 0, project.time_sig))
+    attempts.append((replace(tr.params, grid=1), 0, "4/4"))
+    first: Exception | None = None
+    for params, k, ts in attempts:
+        try:
+            score = build_score(tr.notes, tempo, project.beat_offset, tr.inst, params, project.title,
+                                ts, k, label)
+        except Exception as exc:  # noqa: BLE001
+            first = first or exc
+            continue
+        try:
+            xml = Path(score.write("musicxml", fp=str(base.with_suffix(".musicxml"))))
+        except (PermissionError, OSError) as exc:
+            raise ScoreError.wrap(exc, "export") from exc
+        except Exception as exc:  # noqa: BLE001  (durées inexprimables, etc.)
+            first = first or exc
+            continue
+        res = {"midi": midi, "musicxml": xml}
+        if first is not None:
+            res["simplified"] = True        # partition écrite en version simplifiée
+        return res
+    raise ScoreError.wrap(first, "notation") from first
 
 
 def _safe(name: str) -> str:

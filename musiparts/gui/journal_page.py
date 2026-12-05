@@ -52,9 +52,8 @@ class JournalPage(QWidget):
         top = QHBoxLayout()
         t = QVBoxLayout()
         t.addWidget(label("Journal d'apprentissage", "H1"))
-        t.addWidget(label("Chaque erreur signalée est gardée ici. MusiParts s'en sert pour proposer d'abord les "
-                          "corrections qui marchent et ajuster ses réglages. Exporte le journal pour qu'il serve "
-                          "à améliorer le logiciel lui-même.", "Dim", wrap=True))
+        t.addWidget(label("Les corrections enregistrées servent à améliorer les prochains résultats.", "Dim",
+                          wrap=True))
         top.addLayout(t, 1)
         exp = QPushButton("Exporter le journal (.zip)")
         exp.setObjectName("Primary")
@@ -151,6 +150,5 @@ class JournalPage(QWidget):
             return
         self.log.export(Path(path))
         QMessageBox.information(self, "Journal exporté",
-                                f"Journal enregistré :\n{path}\n\nEnvoie ce fichier à Claude pour analyser les "
-                                "erreurs récurrentes et améliorer MusiParts.")
+                                f"Journal enregistré :\n{path}")
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))

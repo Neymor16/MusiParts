@@ -18,6 +18,11 @@ for pkg in ("basic_pitch", "audio_separator", "librosa", "resampy", "imageio_ffm
 datas += [(str(ROOT / "musiparts" / "core" / "tagger" / f), "musiparts/core/tagger")
           for f in ("class_labels_indices.csv", "LICENSE_EfficientAT.txt")]
 hiddenimports += collect_submodules("musiparts")
+# banque de sons General MIDI (téléchargée par la CI) : la partition est jouée avec le son de l'instrument
+SOUNDS = ROOT / "packaging" / "sounds"
+datas += [(str(f), "sounds") for f in SOUNDS.glob("*") if f.suffix in (".sf2", ".txt")]
+binaries += collect_dynamic_libs("tinysoundfont")
+hiddenimports += ["tinysoundfont"]
 datas += collect_data_files("music21", excludes=["corpus/**", "**/*.pdf"])
 binaries += collect_dynamic_libs("verovio")
 if sys.platform == "win32":

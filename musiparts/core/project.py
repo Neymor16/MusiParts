@@ -78,6 +78,7 @@ class Project:
     detected: dict = field(default_factory=dict)       # instruments reconnus dans le morceau entier
     moved_to_other: list = field(default_factory=list)  # pistes jouées trop peu, rangées dans « Autres »
     autofixed: list = field(default_factory=list)       # passages nettoyés automatiquement [piste, début, fin]
+    target_tracks: int = 0                             # nombre de pistes demandé (0 : libre)
     doubts: dict = field(default_factory=dict)         # piste -> [[début, fin, score], ...]
     stems: dict[str, Stem] = field(default_factory=dict)
     scores: dict[str, dict] = field(default_factory=dict)

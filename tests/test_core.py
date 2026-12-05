@@ -373,3 +373,32 @@ def test_presence_ratio_and_register_pair():
     assert _register_pair(["violin", "cello"]) == ("cello", "violin")
     assert _register_pair(["violin", "viola"]) is None or _register_pair(["violin", "viola"])[1] == "violin"
     assert _register_pair(["violin"]) is None
+
+
+def test_fit_track_count():
+    """Nombre de pistes demandé : on regroupe les moins présentes, ou on reprend celles écartées par les 10 %."""
+    import numpy as np
+
+    from musiparts.core.audio import SR
+    from musiparts.core.separator import SeparationEngine
+
+    n = SR * 10
+    mix = np.zeros((n, 2), dtype=np.float32)
+
+    def part(seconds):
+        x = np.zeros((n, 2), dtype=np.float32)
+        x[: int(seconds * SR)] = 0.2 * np.sin(np.arange(int(seconds * SR)) * 0.05)[:, None]
+        return x
+
+    eng = SeparationEngine.__new__(SeparationEngine)
+    stems = {"drums": part(9), "bass": part(6), "piano": part(3), "other": part(5)}
+    for v in stems.values():
+        mix += v
+    eng._moved_audio = {}
+    moved = eng._fit_track_count(stems, set(), mix, 2, set(), False, [], 0.02)
+    assert set(stems) == {"drums", "other"} and set(moved) == {"bass", "piano"}
+
+    stems = {"drums": part(9), "other": part(5) + part(0.5)}
+    eng._moved_audio = {"guitar": part(0.5)}
+    moved = eng._fit_track_count(stems, set(), mix, 4, set(), False, ["guitar"], 0.02)
+    assert "guitar" in stems and moved == []          # 3 pistes seulement : on ne fabrique rien de plus

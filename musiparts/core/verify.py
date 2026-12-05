@@ -148,30 +148,30 @@ def other_name(found: list[str]) -> tuple[str, str]:
 def describe(stem) -> str:
     """Texte court pour l'interface."""
     if stem.check.startswith("renamed:"):
-        return f"Instrument vérifié : renommée (le modèle l'appelait « {stem.check.split(':', 1)[1]} »)"
+        return f"Renommée automatiquement (détectée d'abord comme « {stem.check.split(':', 1)[1]} »)"
     if stem.check.startswith("mismatch:"):
         first = stem.check.split(":", 1)[1]
         others = [k for k in stem.contains if k != first and k not in I.family(stem.inst)][:1]
         names = ", ".join(I.get(k).name.lower() for k in [first, *others])
-        return f"⚠ On y entend surtout : {names}. Écoute et renomme si besoin (•••)"
+        return f"À vérifier : on y entend surtout {names}"
     if (stem.key == "other" or stem.inst == "other") and not stem.contains and stem.check:
-        return "Aucun instrument net reconnu (fond, effets, restes)"
+        return "Fond sonore et effets"
     if stem.check == "merged":
-        return "✓ Instrument vérifié · réunit deux pistes où on l'entendait"
+        return "Instrument vérifié"
     if stem.check == "unknown":
-        return "⚠ Instrument mal reconnu : écoute et renomme si besoin (•••)"
+        return "Instrument incertain : à vérifier"
     if stem.check == "hidden_leak":
-        return "Ne contient que des fuites d'autres pistes"
+        return "Contient surtout des restes d'autres pistes"
     if (stem.key == "other" or stem.inst == "other") and stem.contains:
         return "Contient : " + ", ".join(I.get(k).name.lower() for k in stem.contains[:6])
     fam = I.family(stem.inst) | (I.WINDS if stem.key == "woodwinds" else set())
     extra = [k for k in stem.contains if k not in fam]
     if stem.key == "woodwinds" and stem.check == "ok" and len(stem.contains) > 1 and not extra:
-        return "✓ Instruments vérifiés : " + ", ".join(I.get(k).name.lower() for k in stem.contains[:5])
+        return "Instruments vérifiés : " + ", ".join(I.get(k).name.lower() for k in stem.contains[:5])
     if stem.check == "ok" and extra:
-        return "✓ Instrument vérifié · on entend aussi : " + ", ".join(I.get(k).name.lower() for k in extra[:3])
+        return "Instrument vérifié, avec aussi : " + ", ".join(I.get(k).name.lower() for k in extra[:3])
     if stem.check == "ok":
-        return "✓ Instrument vérifié"
+        return "Instrument vérifié"
     return ""
 
 

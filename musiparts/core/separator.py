@@ -34,8 +34,8 @@ MODEL_SW = "BS-Roformer-SW.ckpt"   # BS-RoFormer 6 pistes (jarredou) : nettement
 MIN_PRESENCE = 0.10   # une piste jouée moins de 10 % du morceau rejoint « Autres »
 
 MODES = {
-    "fast": ("Rapide", "HT-Demucs 6 pistes. Quelques minutes sur un PC classique."),
-    "quality": ("Haute qualité", "BS-RoFormer 6 pistes, bien plus propre. Sans carte graphique : ≈ 4 min par minute de musique."),
+    "fast": ("Rapide", "Résultat en quelques minutes"),
+    "quality": ("Haute qualité", "Pistes plus nettes, calcul plus long"),
 }
 
 STRATEGIES = {
@@ -399,7 +399,7 @@ class SeparationEngine:
     # ------------------------------------------------------------------ séparation complète
     def separate(self, project: Project, mode: str = "fast", progress: Progress = _noop,
                  min_active: float = 0.02, selected: list[str] | None = None, feedback=None,
-                 min_presence: float = MIN_PRESENCE) -> Project:
+                 min_presence: float = MIN_PRESENCE, target_tracks: int | None = None) -> Project:
         """Sépare le morceau en partant du principe qu'il y a beaucoup d'instruments :
 
         1. modèle 6 pistes (HT-Demucs en mode Rapide, BS-RoFormer SW en Haute qualité) ;
@@ -409,7 +409,10 @@ class SeparationEngine:
         5. une piste jouée moins de `min_presence` du morceau rejoint « Autres » ;
         6. correction automatique des passages où deux pistes se partagent le même son.
 
-        selected=[...] : mode manuel, en complément (instruments à garder même s'ils jouent peu)."""
+        selected=[...] : mode manuel, en complément (instruments à garder même s'ils jouent peu).
+        target_tracks : nombre de pistes voulu. En trop : les moins présentes rejoignent « Autres ».
+        En manque : les pistes écartées par la règle des 10 % sont reprises (si elles jouent au moins 2 %).
+        On ne fabrique jamais de piste sans instrument distinct : on peut donc en obtenir moins."""
         from musiparts.core import instruments as I
         from musiparts.core import verify as V
         from musiparts.core.download import check_cancel
@@ -517,12 +520,17 @@ class SeparationEngine:
 
             # --- règle des 10 % : une piste qui joue peu rejoint « Autres » (sauf instrument coché à la main)
             moved = []
+            self._moved_audio = {}
             for k in [k for k in stems if k != "other" and k not in hidden]:
                 keep = selected is not None and (k in sel or inst_of.get(k) in sel)
                 if not keep and presence_ratio(stems[k], mix) < min_presence:
+                    self._moved_audio[k] = stems[k]
                     stems["other"] = stems["other"] + stems.pop(k)
                     moved.append(k)
-            if moved:
+            if target_tracks:
+                moved = self._fit_track_count(stems, hidden, mix, target_tracks, sel, selected is not None,
+                                              moved, min_active)
+            if moved or target_tracks:
                 tags["other"] = self._tag_detail(stems["other"])
 
             # --- enregistrement
@@ -543,6 +551,7 @@ class SeparationEngine:
                                         instrument=inst_of.get(k, ""), hidden=k in hidden)
             project.mode = mode + ("+manuel" if selected is not None else "")
             project.moved_to_other = [I.get(k).name for k in moved]
+            project.target_tracks = int(target_tracks or 0)
 
             # --- vérification : chaque piste contient-elle bien l'instrument dont elle porte le nom ?
             progress(0.92, "Vérification de l'instrument de chaque piste…")
@@ -563,12 +572,44 @@ class SeparationEngine:
             project.save()
             vis = len(project.visible())
             msg = f"{vis} pistes"
+            if target_tracks and vis < target_tracks:
+                msg += f" sur {target_tracks} demandées : pas d'autre instrument distinct dans ce morceau"
             if moved:
                 msg += f" ({len(moved)} jouée(s) moins de {int(min_presence * 100)} % du temps, rangée(s) dans « Autres »)"
             progress(1.0, msg)
             return project
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def _fit_track_count(self, stems: dict, hidden: set, mix: np.ndarray, target: int, sel: set,
+                         manual: bool, moved: list, min_active: float) -> list:
+        """Ajuste le nombre de pistes au nombre demandé (voir `separate`)."""
+        def count() -> int:
+            n = len([k for k in stems if k != "other" and k not in hidden])
+            return n + (1 if presence_ratio(stems["other"], mix) >= min_active else 0)
+
+        moved = list(moved)
+        # pas assez : on reprend d'abord les pistes rangées dans « Autres » par la règle des 10 %
+        back = sorted(self._moved_audio, key=lambda k: -presence_ratio(self._moved_audio[k], mix))
+        for k in back:
+            if count() >= target:
+                break
+            if presence_ratio(self._moved_audio[k], mix) < 0.02:
+                continue
+            stems["other"] = stems["other"] - self._moved_audio[k]
+            stems[k] = self._moved_audio[k]
+            moved.remove(k)
+        # trop : les pistes les moins présentes rejoignent « Autres » (les instruments cochés en dernier)
+        for _ in range(len(stems)):
+            if count() <= target:
+                break
+            cand = [k for k in stems if k != "other" and k not in hidden]
+            if not cand:
+                break
+            k = min(cand, key=lambda x: (manual and x in sel, presence_ratio(stems[x], mix)))
+            stems["other"] = stems["other"] + stems.pop(k)
+            moved.append(k)
+        return moved
 
     def _tag_detail(self, data: np.ndarray):
         from musiparts.core import verify as V

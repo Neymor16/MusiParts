@@ -115,6 +115,8 @@ def selftest(separation: bool = False) -> int:
         ("verovio", lambda: __import__("verovio").toolkit().getVersion()),
         ("tagger", lambda: __import__("musiparts.core.tagger", fromlist=["x"]).labels()[0]),
         ("Qt", lambda: __import__("PySide6").__version__),
+        ("sons instruments", _check_instrument_sound),
+        ("partition", _check_score),
         ("DirectML", lambda: __import__("musiparts.core.separator", fromlist=["x"]).dml_status()),
         ("calcul sur", lambda: __import__("musiparts.core.separator", fromlist=["x"]).compute_device()[1]),
     ]
@@ -127,6 +129,49 @@ def selftest(separation: bool = False) -> int:
     if separation:
         ok = _selftest_separation() and ok
     return 0 if ok else 1
+
+
+def _check_score() -> str:
+    """Chaîne complète de la partition (music21 → MusicXML → Verovio) dans un dossier avec accents."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from musiparts.core.project import Project, Stem
+    from musiparts.core.render import musicxml_to_svgs
+    from musiparts.core.transcriber import TrParams, Transcription, export_score
+
+    root = Path(tempfile.mkdtemp()) / "Hélène à l'école"
+    try:
+        p = Project.create(root, "Essai é")
+        p.tempo = 120.0
+        p.stems["piano"] = Stem(key="piano", file="stems/piano.flac")
+        notes = [(i * 0.5, i * 0.5 + 0.45, 60 + (i * 5) % 12, 90) for i in range(16)]
+        files = export_score(p, Transcription("piano", TrParams(), notes, "piano"))
+        svgs = musicxml_to_svgs(files["musicxml"])
+        if not svgs:
+            raise RuntimeError("aucune page dessinée")
+        return f"{len(svgs)} page(s)"
+    finally:
+        shutil.rmtree(root.parent, ignore_errors=True)
+
+
+def _check_instrument_sound() -> str:
+    """Le lecteur de partition joue-t-il le vrai son des instruments (banque GeneralUser GS) ?"""
+    import numpy as np
+
+    from musiparts.core import synth
+    from musiparts.paths import soundfont_path
+
+    sf = soundfont_path()
+    if sf is None:
+        raise RuntimeError("banque de sons absente")
+    if not synth.instrument_sound_available():
+        raise RuntimeError("tinysoundfont indisponible")
+    a = synth.render_one(57, 42)      # violoncelle
+    if float(np.abs(a).max()) < 0.05:
+        raise RuntimeError("son muet")
+    return f"{sf.name} ({sf.stat().st_size // 1_000_000} Mo)"
 
 
 def _selftest_separation() -> bool:

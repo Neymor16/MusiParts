@@ -200,7 +200,7 @@ def download(url: str, dest: Path, progress: DownloadProgress | None = None, par
             real = [e for e in errors if not isinstance(e, Cancelled)]
             raise real[0] if real else Cancelled()
     if size and sum(f.stat().st_size for f in files) != size:
-        raise RuntimeError("Téléchargement incomplet, réessaie (il reprendra où il s'est arrêté).")
+        raise RuntimeError("Téléchargement incomplet. Réessayez : il reprendra où il s'est arrêté.")
     tmp = dest.parent / (dest.name + ".assemble")
     if len(files) == 1:
         os.replace(files[0], tmp)

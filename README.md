@@ -12,6 +12,20 @@ Logiciel Windows et Linux qui :
 
 Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Python, modèles de calcul, ffmpeg).
 
+### Nouveautés de la version 1.3
+
+- **Haute qualité** : avant la séparation, on choisit entre la détection automatique et le choix des instruments,
+  et on indique le **nombre de pistes** voulu. Les pistes les moins présentes rejoignent « Autres » s'il y en a
+  trop ; MusiParts ne crée jamais plus de pistes qu'il ne trouve d'instruments distincts.
+- **Lecteur de partition avec le vrai son de l'instrument** (piano, violoncelle, flûte, batterie…), grâce à la
+  banque de sons libre GeneralUser GS (embarquée).
+- **Éditeur de notes** : double-clic pour ajouter, glisser pour déplacer ou allonger, clic droit pour les options,
+  outil crayon, annuler / rétablir, zoom, aimantation sur la grille rythmique, aperçu sonore de chaque note.
+- **Erreurs de partition expliquées** : chaque cas (rythme impossible à écrire, fichier verrouillé, mémoire,
+  piste vide…) affiche sa cause et la solution, avec un code ; en cas d'échec, une version simplifiée est tentée.
+  Corrige aussi l'échec de toutes les partitions quand le dossier Windows contient des accents.
+- Interface allégée : textes plus courts, détails dans les infobulles.
+
 ### Nouveautés de la version 1.1
 
 - **Reconnaissance des instruments** avant la séparation (violon, violoncelle, flûte, saxophone, trompette, orgue,

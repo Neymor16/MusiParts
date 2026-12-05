@@ -69,7 +69,7 @@ class _FlagDialogBase(QDialog):
         self.extra_box = QVBoxLayout()
         l1.addLayout(self.extra_box)
         self.comment = QLineEdit()
-        self.comment.setPlaceholderText("Commentaire (facultatif) : ce que tu entends, ce qui devrait y être…")
+        self.comment.setPlaceholderText("Commentaire (facultatif)")
         l1.addWidget(self.comment)
         l1.addStretch(1)
         row = QHBoxLayout()
@@ -90,9 +90,7 @@ class _FlagDialogBase(QDialog):
         l2 = QVBoxLayout(p2)
         l2.setSpacing(10)
         l2.addWidget(label("Propositions de correction", "H1"))
-        l2.addWidget(label("Écoute chaque proposition (elle tourne en boucle sur la zone), puis garde la meilleure. "
-                           "Ton choix est retenu : les prochaines fois, la correction qui marche le mieux sera "
-                           "proposée en premier.", "Dim", wrap=True))
+        l2.addWidget(label("Écoutez chaque proposition puis gardez la meilleure.", "Dim", wrap=True))
         self.status = label("", "Small")
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -206,7 +204,7 @@ class SeparationFlagDialog(_FlagDialogBase):
             candidates=strategies)
         self._save_clip()
         self.stack.setCurrentIndex(1)
-        self.status.setText("Calcul des propositions… les plus rapides arrivent d'abord.")
+        self.status.setText("Calcul des propositions…")
         self.worker = Worker(lambda progress, emit: self.engine.candidates(
             self.project, self.stem, err, self.start, self.end, related, strategies,
             antileak_strengths=strengths, progress=progress, on_candidate=emit))
@@ -227,7 +225,7 @@ class SeparationFlagDialog(_FlagDialogBase):
 
     def _finished(self, n: int) -> None:
         self.bar.setValue(1000)
-        self.status.setText(f"{n} proposition(s). Écoute-les puis garde la meilleure."
+        self.status.setText(f"{n} proposition(s)"
                             if n else "Aucune proposition n'a pu être calculée pour cette zone.")
 
     def _on_candidate(self, c: Candidate) -> None:
@@ -380,6 +378,71 @@ def _instrument_combo(selected: str = "other", include_other: bool = True) -> QC
     return cb
 
 
+class QualityOptionsDialog(QDialog):
+    """Haute qualité : détection automatique ou instruments choisis, et nombre de pistes voulu (obligatoire)."""
+
+    def __init__(self, last_target: int = 0, last_manual: bool = False, parent=None):
+        from PySide6.QtWidgets import QSpinBox
+
+        super().__init__(parent)
+        self.setWindowTitle("Séparation haute qualité")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(26, 22, 26, 20)
+        lay.setSpacing(10)
+        lay.addWidget(label("Séparation haute qualité", "H1"))
+
+        lay.addSpacing(6)
+        lay.addWidget(label("Instruments", "H2"))
+        self.auto = QRadioButton("Détection automatique (recommandé)")
+        self.manual = QRadioButton("Je choisis les instruments")
+        grp = QButtonGroup(self)
+        grp.addButton(self.auto)
+        grp.addButton(self.manual)
+        (self.manual if last_manual else self.auto).setChecked(True)
+        lay.addWidget(self.auto)
+        lay.addWidget(self.manual)
+
+        lay.addSpacing(10)
+        lay.addWidget(label("Nombre de pistes", "H2"))
+        row = QHBoxLayout()
+        self.count = QSpinBox()
+        self.count.setRange(1, 12)
+        self.count.setSpecialValueText("Choisir…")       # valeur 1 = pas encore choisi
+        self.count.setValue(last_target if last_target >= 2 else 1)
+        self.count.setMinimumWidth(130)
+        self.count.valueChanged.connect(self._update)
+        row.addWidget(self.count)
+        row.addWidget(label("pistes, « Autres » compris", "Dim"))
+        row.addStretch(1)
+        lay.addLayout(row)
+        note = label("MusiParts ne crée pas plus de pistes qu'il ne reconnaît d'instruments distincts : "
+                     "si le morceau en contient moins, vous obtiendrez moins de pistes que demandé.",
+                     "Small", wrap=True)
+        lay.addWidget(note)
+
+        lay.addSpacing(12)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("Annuler")
+        cancel.clicked.connect(self.reject)
+        self.ok = QPushButton("Continuer")
+        self.ok.setObjectName("Primary")
+        self.ok.clicked.connect(self.accept)
+        btns.addWidget(cancel)
+        btns.addWidget(self.ok)
+        lay.addLayout(btns)
+        self._update()
+
+    def _update(self, *_a) -> None:
+        self.ok.setEnabled(self.count.value() >= 2)
+        self.ok.setToolTip("" if self.count.value() >= 2 else "Choisissez le nombre de pistes")
+
+    def values(self) -> tuple[bool, int]:
+        """(choix manuel des instruments, nombre de pistes)"""
+        return self.manual.isChecked(), int(self.count.value())
+
+
 class InstrumentPickerDialog(QDialog):
     """Mode manuel : l'utilisateur coche les instruments présents (pré-cochés par la reconnaissance)."""
 
@@ -394,10 +457,8 @@ class InstrumentPickerDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 20)
         lay.addWidget(label("Quels instruments jouent dans ce morceau ?", "H1"))
-        lay.addWidget(label("J'ai pré-coché ce que j'ai reconnu (★). Corrige si besoin : ce qui n'est pas coché ira dans "
-                            "« Autres ». Voix, batterie, basse, guitare, piano et instruments à vent (bois et cuivres) ont leur propre modèle. "
-                            "Pour les autres instruments, si tu en coches deux (ex. violon et violoncelle), "
-                            "« Autres » est partagé entre le plus grave et le plus aigu.", "Dim", wrap=True))
+        lay.addWidget(label("Les instruments reconnus sont cochés (★). Ce qui n'est pas coché rejoint « Autres ».",
+                            "Dim", wrap=True))
         grid = QGridLayout()
         grid.setHorizontalSpacing(24)
         self.boxes: dict[str, QCheckBox] = {}
@@ -410,7 +471,7 @@ class InstrumentPickerDialog(QDialog):
                     star = "  ★"
                 cb = QCheckBox(I.get(k).name + star)
                 cb.setChecked(k in suggested)
-                cb.setToolTip(f"Score de reconnaissance sur le morceau entier : {score:.2f}")
+                cb.setToolTip(f"Indice de reconnaissance : {int(score * 100)} / 100")
                 grid.addWidget(cb, row, col)
                 self.boxes[k] = cb
         lay.addLayout(grid)
@@ -568,7 +629,7 @@ class SplitDialog(QDialog):
         self.calc.setEnabled(True)
         self.bar.setVisible(False)
         self.status.setText(f"{parts['notes']} notes repérées, limite à la note {parts['split']}. "
-                            "Écoute chaque partie avant de valider.")
+                            "Écoutez chaque partie avant de valider.")
         for b in self.listen_btns:
             b.setEnabled(True)
         self.apply_btn.setEnabled(True)

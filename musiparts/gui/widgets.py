@@ -147,13 +147,32 @@ class Waveform(QWidget):
 
 
 # ---------------------------------------------------------------------- piano roll
+NOTE_NAMES = ["Do", "Do♯", "Ré", "Ré♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si"]
+
+
+def note_name(pitch: int) -> str:
+    return f"{NOTE_NAMES[pitch % 12]}{pitch // 12 - 1}"
+
+
 class PianoRoll(QWidget):
-    """Affiche et permet de modifier les notes : clic = sélectionner, Suppr = effacer,
-    flèches = déplacer d'un demi-ton (Maj + flèche = une octave), glisser = sélectionner une zone."""
+    """Éditeur de notes.
+
+    Outil « Sélection » : clic = choisir une note, glisser une note = la déplacer (temps et hauteur),
+    glisser son bord droit = changer sa durée, glisser dans le vide = choisir une zone,
+    double-clic dans le vide = ajouter une note, clic droit = menu.
+    Outil « Crayon » : clic dans le vide = ajouter une note (glisser pour régler sa durée).
+    Clavier : Suppr, ↑/↓ (Maj = octave), ←/→, Ctrl+Z / Ctrl+Y. Alt pendant un glisser = sans aimantation.
+    """
 
     selectionChanged = Signal(float, float)
     notesEdited = Signal(str, dict)          # action, détail
     seekRequested = Signal(float)
+    notePreview = Signal(int)                 # hauteur à faire entendre
+    noteSelected = Signal(object)             # note choisie (ou None)
+    historyChanged = Signal(bool, bool)       # annuler possible, rétablir possible
+
+    EDGE = 6          # px : zone de prise du bord droit
+    LEFT = 40         # px : colonne des noms de notes
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -167,12 +186,24 @@ class PianoRoll(QWidget):
         self.selected_note: int | None = None
         self.color = QColor(theme.ACCENT)
         self.drums = False
+        self.tool = "select"                   # « select » ou « draw »
+        self.snap = 0.0                        # pas de la grille (s), 0 = libre
+        self.snap_origin = 0.0
+        self.px_per_s = 0.0                    # 0 = toute la piste dans la largeur
         self._drag: float | None = None
+        self._mode: str | None = None          # zone / move / resize
+        self._press = None                     # (t, hauteur, note d'origine)
+        self._before: list | None = None
+        self._frozen: tuple[int, int] | None = None
+        self._undo: list[list] = []
+        self._redo: list[list] = []
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMouseTracking(True)
         self.setMinimumHeight(260)
 
+    # ------------------------------------------------------------------ données
     def set_notes(self, notes: list[tuple], duration: float, color: str, drums: bool = False) -> None:
-        self.notes = list(notes)
+        self.notes = [tuple(n) for n in notes]
         self.duration = max(duration, 1.0)
         self.color = QColor(color)
         self.drums = drums
@@ -180,19 +211,35 @@ class PianoRoll(QWidget):
         self.ghost = []
         self.doubtful = set()
         self.zones = []
+        self._undo, self._redo = [], []
+        self.historyChanged.emit(False, False)
+        self._fit_width()
         self.update()
 
+    def set_zoom(self, px_per_s: float) -> None:
+        self.px_per_s = max(0.0, px_per_s)
+        self._fit_width()
+        self.update()
+
+    def _fit_width(self) -> None:
+        if self.px_per_s > 0:
+            self.setMinimumWidth(int(self.LEFT + self.duration * self.px_per_s))
+        else:
+            self.setMinimumWidth(0)
+
     def _range(self) -> tuple[int, int]:
+        if self._frozen:
+            return self._frozen
         pitches = [n[2] for n in self.notes + self.ghost] or [60]
-        lo, hi = min(pitches) - 2, max(pitches) + 2
+        lo, hi = min(pitches) - 3, max(pitches) + 3
         if hi - lo < 24:
             c = (hi + lo) // 2
             lo, hi = c - 12, c + 12
-        return lo, hi
+        return max(0, lo), min(127, hi)
 
     def _geom(self):
         lo, hi = self._range()
-        left = 34
+        left = self.LEFT
         w = max(1, self.width() - left)
         row = self.height() / (hi - lo + 1)
         return lo, hi, left, w, row
@@ -202,94 +249,337 @@ class PianoRoll(QWidget):
         x0 = left + n[0] / self.duration * w
         x1 = left + n[1] / self.duration * w
         y = (hi - n[2]) * row
-        return QRectF(x0, y, max(2.0, x1 - x0), max(2.0, row - 1))
-
-    def mousePressEvent(self, e):  # noqa: N802
-        self.setFocus()
-        geom = self._geom()
-        pos = e.position()
-        for i, n in enumerate(self.notes):
-            if self._note_rect(n, geom).adjusted(-2, -2, 2, 2).contains(pos):
-                self.selected_note = i
-                self.update()
-                return
-        self.selected_note = None
-        self._drag = self._x_to_t(pos.x())
-        self.sel = None
-        self.update()
-
-    def mouseMoveEvent(self, e):  # noqa: N802
-        if self._drag is not None:
-            t = self._x_to_t(e.position().x())
-            self.sel = tuple(sorted((self._drag, t)))
-            self.update()
-
-    def mouseReleaseEvent(self, e):  # noqa: N802
-        if self._drag is None:
-            return
-        t = self._x_to_t(e.position().x())
-        a, b = sorted((self._drag, t))
-        self._drag = None
-        if b - a < 0.05:
-            self.sel = None
-            self.seekRequested.emit(t)
-            self.selectionChanged.emit(0.0, 0.0)
-        else:
-            self.sel = (a, b)
-            self.selectionChanged.emit(a, b)
-        self.update()
+        return QRectF(x0, y + 0.5, max(3.0, x1 - x0), max(2.0, row - 1))
 
     def _x_to_t(self, x: float) -> float:
         lo, hi, left, w, row = self._geom()
         return float(np.clip((x - left) / w * self.duration, 0, self.duration))
 
+    def t_to_x(self, t: float) -> float:
+        lo, hi, left, w, row = self._geom()
+        return left + t / self.duration * w
+
+    def _y_to_pitch(self, y: float) -> int:
+        lo, hi, left, w, row = self._geom()
+        return int(np.clip(hi - int(y // row), lo, hi))
+
+    def _snap(self, t: float, free: bool = False) -> float:
+        if free or self.snap <= 0:
+            return t
+        return self.snap_origin + round((t - self.snap_origin) / self.snap) * self.snap
+
+    def _hit(self, pos) -> tuple[int | None, bool]:
+        """(indice de la note sous la souris, sur son bord droit ?)"""
+        geom = self._geom()
+        for i in range(len(self.notes) - 1, -1, -1):
+            r = self._note_rect(self.notes[i], geom)
+            if r.adjusted(-2, -1, 3, 1).contains(pos):
+                return i, pos.x() >= r.right() - self.EDGE and r.width() > 8
+        return None, False
+
+    # ------------------------------------------------------------------ historique
+    def _push_undo(self, before: list) -> None:
+        self._undo.append(before)
+        self._undo = self._undo[-200:]
+        self._redo.clear()
+        self.historyChanged.emit(True, False)
+
+    def undo(self) -> None:
+        if not self._undo:
+            return
+        self._redo.append(list(self.notes))
+        self.notes = self._undo.pop()
+        self._after_history("undo")
+
+    def redo(self) -> None:
+        if not self._redo:
+            return
+        self._undo.append(list(self.notes))
+        self.notes = self._redo.pop()
+        self._after_history("redo")
+
+    def _after_history(self, action: str) -> None:
+        self.selected_note = None
+        self.doubtful = set()
+        self.noteSelected.emit(None)
+        self.historyChanged.emit(bool(self._undo), bool(self._redo))
+        self.notesEdited.emit(action, {"notes": len(self.notes)})
+        self.update()
+
+    # ------------------------------------------------------------------ actions publiques
+    def select(self, i: int | None) -> None:
+        self.selected_note = i
+        self.noteSelected.emit(self.notes[i] if i is not None else None)
+        self.update()
+
+    def delete_selected(self) -> None:
+        i = self.selected_note
+        if i is None or i >= len(self.notes):
+            return
+        self._push_undo(list(self.notes))
+        n = self.notes.pop(i)
+        self.doubtful = {j - (j > i) for j in self.doubtful if j != i}
+        self.select(None)
+        self.notesEdited.emit("delete", {"note": list(n)})
+
+    def transpose_selected(self, step: int) -> None:
+        i = self.selected_note
+        if i is None or i >= len(self.notes):
+            return
+        n = self.notes[i]
+        p = int(np.clip(n[2] + step, 0, 127))
+        if p == n[2]:
+            return
+        self._push_undo(list(self.notes))
+        self.notes[i] = (n[0], n[1], p, n[3])
+        self.doubtful.discard(i)
+        self.select(i)
+        self.notePreview.emit(p)
+        self.notesEdited.emit("transpose", {"note": list(n), "semitones": step})
+
+    def shift_selected(self, dt: float) -> None:
+        i = self.selected_note
+        if i is None or i >= len(self.notes):
+            return
+        n = self.notes[i]
+        dt = max(-n[0], min(dt, self.duration - n[1]))
+        if abs(dt) < 1e-6:
+            return
+        self._push_undo(list(self.notes))
+        self.notes[i] = (n[0] + dt, n[1] + dt, n[2], n[3])
+        self.select(i)
+        self.notesEdited.emit("move", {"note": list(n), "dt": round(dt, 3), "dp": 0})
+
+    def add_note(self, t: float, pitch: int, length: float | None = None) -> int:
+        length = length or (self.snap * 4 if self.snap > 0 else 0.5)
+        t = max(0.0, min(t, self.duration - 0.05))
+        self._push_undo(list(self.notes))
+        self.notes.append((t, min(self.duration, t + length), int(pitch), 90))
+        i = len(self.notes) - 1
+        self.select(i)
+        self.notePreview.emit(int(pitch))
+        self.notesEdited.emit("add", {"note": list(self.notes[i])})
+        return i
+
+    # ------------------------------------------------------------------ souris
+    def mousePressEvent(self, e):  # noqa: N802
+        self.setFocus()
+        pos = e.position()
+        i, edge = self._hit(pos)
+        if e.button() == Qt.MouseButton.RightButton:
+            if i is not None:
+                self.select(i)
+                self._context_menu(e.globalPosition().toPoint())
+            return
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        if i is not None:
+            self.select(i)
+            self.notePreview.emit(self.notes[i][2])
+            self._frozen = self._range()
+            self._before = list(self.notes)
+            self._press = (self._x_to_t(pos.x()), self._y_to_pitch(pos.y()), self.notes[i])
+            self._mode = "resize" if edge else "move"
+            self.sel = None
+            return
+        if self.tool == "draw":
+            self._start_draw(pos)
+            return
+        self.select(None)
+        self._mode = "zone"
+        self._drag = self._x_to_t(pos.x())
+        self.sel = None
+        self.update()
+
+    def mouseDoubleClickEvent(self, e):  # noqa: N802
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        i, _ = self._hit(e.position())
+        if i is None:
+            self._mode = None
+            self._drag = None
+            self.sel = None
+            self.selectionChanged.emit(0.0, 0.0)
+            self._start_draw(e.position())
+
+    def _start_draw(self, pos) -> None:
+        free = bool(self.snap <= 0)
+        t = self._snap(self._x_to_t(pos.x()), free)
+        if self.snap > 0 and t > self._x_to_t(pos.x()):
+            t -= self.snap          # la note commence sur la case cliquée
+        self._frozen = self._range()
+        before = list(self.notes)
+        i = self.add_note(max(0.0, t), self._y_to_pitch(pos.y()))
+        # le glisser qui suit règle la durée de la nouvelle note (déjà dans l'historique)
+        self._before = None
+        self._press = (self._x_to_t(pos.x()), self.notes[i][2], self.notes[i])
+        self._mode = "resize"
+        self._undo[-1] = before
+
+    def mouseMoveEvent(self, e):  # noqa: N802
+        pos = e.position()
+        free = bool(e.modifiers() & Qt.KeyboardModifier.AltModifier)
+        if self._mode == "zone" and self._drag is not None:
+            t = self._x_to_t(pos.x())
+            self.sel = tuple(sorted((self._drag, t)))
+            self.update()
+            return
+        if self._mode in ("move", "resize") and self._press and self.selected_note is not None:
+            t0, p0, orig = self._press
+            i = self.selected_note
+            t = self._x_to_t(pos.x())
+            if self._mode == "move":
+                start = self._snap(orig[0] + (t - t0), free)
+                length = orig[1] - orig[0]
+                start = float(np.clip(start, 0, self.duration - length))
+                pitch = int(np.clip(orig[2] + self._y_to_pitch(pos.y()) - p0, 0, 127))
+                if pitch != self.notes[i][2]:
+                    self.notePreview.emit(pitch)
+                self.notes[i] = (start, start + length, pitch, orig[3])
+            else:
+                minlen = max(0.03, self.snap / 2 if self.snap > 0 else 0.03)
+                end = max(orig[0] + minlen, min(self.duration, self._snap(t, free)))
+                self.notes[i] = (orig[0], end, orig[2], orig[3])
+            self.noteSelected.emit(self.notes[i])
+            self.update()
+            return
+        # survol : curseur adapté
+        i, edge = self._hit(pos)
+        if i is not None:
+            self.setCursor(Qt.CursorShape.SizeHorCursor if edge else Qt.CursorShape.OpenHandCursor)
+            self.setToolTip(note_name(self.notes[i][2]) if not self.drums else "")
+        else:
+            self.setCursor(Qt.CursorShape.CrossCursor if self.tool == "draw" else Qt.CursorShape.ArrowCursor)
+            self.setToolTip("")
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        mode, self._mode = self._mode, None
+        self._frozen = None
+        if mode == "zone" and self._drag is not None:
+            t = self._x_to_t(e.position().x())
+            a, b = sorted((self._drag, t))
+            self._drag = None
+            if b - a < 0.05:
+                self.sel = None
+                self.seekRequested.emit(t)
+                self.selectionChanged.emit(0.0, 0.0)
+            else:
+                self.sel = (a, b)
+                self.selectionChanged.emit(a, b)
+            self.update()
+            return
+        if mode in ("move", "resize") and self._press and self.selected_note is not None:
+            orig = self._press[2]
+            i = self.selected_note
+            new = self.notes[i]
+            self._press = None
+            if self._before is not None and new != orig:
+                self._push_undo(self._before)
+                self.doubtful.discard(i)
+                if mode == "move":
+                    self.notesEdited.emit("move", {"note": list(orig), "dt": round(new[0] - orig[0], 3),
+                                                   "dp": new[2] - orig[2]})
+                else:
+                    self.notesEdited.emit("resize", {"note": list(orig), "end": round(new[1], 3)})
+            elif self._before is None and new != orig:
+                self.notesEdited.emit("resize", {"note": list(orig), "end": round(new[1], 3)})
+            self._before = None
+            self.update()
+
+    def wheelEvent(self, e):  # noqa: N802
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            cur = self.px_per_s or max(1.0, (self.width() - self.LEFT) / self.duration)
+            f = 1.25 if e.angleDelta().y() > 0 else 0.8
+            self.set_zoom(float(np.clip(cur * f, 5, 800)))
+            e.accept()
+            return
+        super().wheelEvent(e)
+
+    def _context_menu(self, at) -> None:
+        from PySide6.QtWidgets import QMenu
+
+        m = QMenu(self)
+        m.addAction("Supprimer la note", self.delete_selected)
+        if not self.drums:
+            m.addSeparator()
+            m.addAction("Monter d'un demi-ton", lambda: self.transpose_selected(1))
+            m.addAction("Descendre d'un demi-ton", lambda: self.transpose_selected(-1))
+            m.addAction("Monter d'une octave", lambda: self.transpose_selected(12))
+            m.addAction("Descendre d'une octave", lambda: self.transpose_selected(-12))
+        m.exec(at)
+
+    # ------------------------------------------------------------------ clavier
     def keyPressEvent(self, e):  # noqa: N802
+        ctrl = e.modifiers() & Qt.KeyboardModifier.ControlModifier
+        shift = e.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        k = e.key()
+        if ctrl and k == Qt.Key.Key_Z:
+            self.redo() if shift else self.undo()
+            return
+        if ctrl and k == Qt.Key.Key_Y:
+            self.redo()
+            return
         i = self.selected_note
         if i is None or i >= len(self.notes):
             return super().keyPressEvent(e)
-        n = self.notes[i]
-        if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            del self.notes[i]
-            self.selected_note = None
-            self.doubtful = {j - (j > i) for j in self.doubtful if j != i}
-            self.notesEdited.emit("delete", {"note": list(n)})
-        elif e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not self.drums:
-            step = 12 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
-            step = step if e.key() == Qt.Key.Key_Up else -step
-            new = (n[0], n[1], int(np.clip(n[2] + step, 0, 127)), n[3])
-            self.notes[i] = new
-            self.notesEdited.emit("transpose", {"note": list(n), "semitones": step})
+        if k in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.delete_selected()
+        elif k in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not self.drums:
+            step = 12 if shift else 1
+            self.transpose_selected(step if k == Qt.Key.Key_Up else -step)
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            dt = self.snap if self.snap > 0 else 0.05
+            self.shift_selected(dt if k == Qt.Key.Key_Right else -dt)
+        elif k == Qt.Key.Key_Escape:
+            self.select(None)
         else:
             return super().keyPressEvent(e)
-        self.update()
 
-    def paintEvent(self, _e):  # noqa: N802
+    # ------------------------------------------------------------------ dessin
+    def paintEvent(self, e):  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.fillRect(self.rect(), QColor(theme.SURFACE))
         geom = self._geom()
         lo, hi, left, w, row = geom
+        vis = self.visibleRegion().boundingRect()
+        vx0 = max(0, vis.left())
         small = QFont(self.font())
-        small.setPointSizeF(7)
+        small.setPointSizeF(7.5)
         p.setFont(small)
-        names = ["Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"]
         for pitch in range(lo, hi + 1):
             y = (hi - pitch) * row
             black = pitch % 12 in (1, 3, 6, 8, 10)
-            p.fillRect(QRectF(left, y, w, row), QColor("#141720" if black else theme.SURFACE))
+            p.fillRect(QRectF(left, y, w, row), QColor("#13161e" if black else theme.SURFACE))
             if pitch % 12 == 0:
                 p.setPen(QPen(QColor(theme.BORDER), 1))
                 p.drawLine(QPointF(left, y + row), QPointF(left + w, y + row))
-                p.setPen(QColor(theme.TEXT_DIM))
-                p.drawText(QRectF(0, y, left - 4, row), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                           f"{names[0]}{pitch // 12 - 1}")
+        # grille de temps (mesures/temps) quand on est assez zoomé
+        if self.snap > 0:
+            beat = self.snap * 4
+            px_beat = beat / self.duration * w
+            if px_beat >= 14:
+                t = self.snap_origin % beat
+                k = 0
+                pen_b = QPen(QColor(255, 255, 255, 18), 1)
+                pen_s = QPen(QColor(255, 255, 255, 8), 1)
+                step = self.snap if px_beat >= 60 else beat
+                while t < self.duration:
+                    x = left + t / self.duration * w
+                    on_beat = abs(((t - self.snap_origin) / beat) - round((t - self.snap_origin) / beat)) < 1e-3
+                    p.setPen(pen_b if on_beat else pen_s)
+                    p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+                    t += step
+                    k += 1
+                    if k > 20000:
+                        break
         for z in self.zones:
             x0 = left + z[0] / self.duration * w
             x1 = left + z[1] / self.duration * w
-            p.fillRect(QRectF(x0, 0, x1 - x0, 6), QColor(theme.WARNING))
+            p.fillRect(QRectF(x0, 0, x1 - x0, 4), QColor(theme.WARNING))
             c = QColor(theme.WARNING)
-            c.setAlpha(28)
-            p.fillRect(QRectF(x0, 6, x1 - x0, self.height() - 6), c)
+            c.setAlpha(22)
+            p.fillRect(QRectF(x0, 4, x1 - x0, self.height() - 4), c)
         if self.sel:
             x0 = left + self.sel[0] / self.duration * w
             x1 = left + self.sel[1] / self.duration * w
@@ -302,25 +592,41 @@ class PianoRoll(QWidget):
                 continue
             r = self._note_rect(n, geom)
             col = QColor(self.color)
-            col.setAlpha(110 + int(n[3] / 127 * 145))
+            col.setAlpha(130 + int(n[3] / 127 * 125))
             if i == self.selected_note:
-                p.setPen(QPen(QColor("white"), 1.5))
+                col = col.lighter(135)
+                p.setPen(QPen(QColor("white"), 1.6))
             elif i in self.doubtful:
-                p.setPen(QPen(QColor(theme.WARNING), 1.5))
+                p.setPen(QPen(QColor(theme.WARNING), 1.4))
             else:
-                p.setPen(Qt.PenStyle.NoPen)
+                p.setPen(QPen(col.darker(160), 1))
             p.setBrush(col)
-            p.drawRoundedRect(r, 2, 2)
+            p.drawRoundedRect(r, 3, 3)
+            if r.width() > 34 and row >= 11 and not self.drums:
+                p.setPen(QColor(0, 0, 0, 170))
+                p.drawText(r.adjusted(4, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           note_name(n[2]))
         for n in self.ghost:
             r = self._note_rect(n, geom)
             p.setPen(QPen(QColor(theme.WARNING), 1))
             c = QColor(theme.WARNING)
             c.setAlpha(120)
             p.setBrush(c)
-            p.drawRoundedRect(r, 2, 2)
+            p.drawRoundedRect(r, 3, 3)
         x = left + self.playhead / self.duration * w
         p.setPen(QPen(QColor("white"), 1.2))
         p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+        # colonne des notes (toujours visible, même en défilant)
+        p.fillRect(QRectF(vx0, 0, left, self.height()), QColor(theme.BG))
+        for pitch in range(lo, hi + 1):
+            y = (hi - pitch) * row
+            black = pitch % 12 in (1, 3, 6, 8, 10)
+            key = QRectF(vx0 + left - 12, y, 12, row)
+            p.fillRect(key, QColor("#2a2d36" if black else "#d9d6cf"))
+            if pitch % 12 == 0 and row * 12 > 40:
+                p.setPen(QColor(theme.TEXT_DIM))
+                p.drawText(QRectF(vx0, y - row, left - 15, row * 2),
+                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, note_name(pitch))
         p.end()
 
 
@@ -339,9 +645,9 @@ class DropZone(QFrame):
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon = _NoteIcon()
         lay.addWidget(icon, 0, Qt.AlignmentFlag.AlignHCenter)
-        t = label("Glisse un fichier audio ici", "H2")
+        t = label("Déposez un fichier audio ici", "H2")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s = label("ou clique pour parcourir · MP3, WAV, FLAC, M4A, OGG, vidéo…", "Dim")
+        s = label("ou cliquez pour parcourir  ·  MP3, WAV, FLAC, M4A, OGG, vidéo", "Dim")
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(t)
         lay.addWidget(s)

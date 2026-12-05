@@ -105,7 +105,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         self.nav.idClicked.connect(self._go)
-        self.home.startRequested.connect(self.start_import)
+        self.home.startRequested.connect(self.request_import)
         self.home.openRequested.connect(self.open_project)
         self.home.resumeRequested.connect(self.resume_project)
         self.home.deleteRequested.connect(self.delete_projects)
@@ -141,7 +141,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ tâches de fond
     def run_task(self, title: str, fn, on_done, on_item=None, on_fail=None) -> Worker | None:
         if self.busy:
-            QMessageBox.information(self, "Patiente un instant", "Un traitement est déjà en cours.")
+            QMessageBox.information(self, "Traitement en cours", "Un traitement est déjà en cours. Attendez qu'il se termine ou annulez-le.")
             return None
         from musiparts.core.download import CANCEL
 
@@ -212,9 +212,9 @@ class MainWindow(QMainWindow):
         """Morceau importé mais pas séparé (traitement annulé) : on relance la séparation."""
         r = QMessageBox.question(self, "Reprendre ce morceau",
                                  f"« {project.title} » n'a pas encore été séparé.\n\n"
-                                 "Lancer la séparation maintenant (avec le mode choisi sur cette page) ?")
+                                 "Lancer la séparation avec le mode sélectionné ?")
         if r == QMessageBox.StandardButton.Yes:
-            self.start_import("", self.home.mode(), self.home.manual.isChecked(), existing=project)
+            self.request_import("", self.home.mode(), False, existing=project)
 
     def delete_projects(self, folders: list) -> None:
         import shutil
@@ -241,11 +241,26 @@ class MainWindow(QMainWindow):
         if failed:
             QMessageBox.warning(self, "Suppression incomplète",
                                 "Certains fichiers sont encore utilisés et n'ont pas pu être supprimés :\n"
-                                + "\n".join(failed[:10]) + "\n\nFerme MusiParts puis réessaie.")
+                                + "\n".join(failed[:10]) + "\n\nFermez MusiParts puis réessayez.")
         else:
             self.status_msg.setText(f"{n} projet(s) supprimé(s)")
 
-    def start_import(self, source: str, mode: str, manual: bool = False, existing: Project | None = None) -> None:
+    def request_import(self, source: str, mode: str, manual: bool = False, existing: Project | None = None) -> None:
+        """Haute qualité : on demande d'abord le choix des instruments et le nombre de pistes."""
+        target = 0
+        if mode == "quality":
+            from musiparts.gui.dialogs import QualityOptionsDialog
+
+            dlg = QualityOptionsDialog(0, bool(self.log.get_pref("last_manual", False)), self)
+            if not dlg.exec():
+                return
+            manual, target = dlg.values()
+            self.log.set_pref("last_target_tracks", target)
+            self.log.set_pref("last_manual", manual)
+        self.start_import(source, mode, manual, existing=existing, target=target)
+
+    def start_import(self, source: str, mode: str, manual: bool = False, existing: Project | None = None,
+                     target: int = 0) -> None:
         engine, log = self.engine, self.log
 
         def import_job(progress, emit):
@@ -265,7 +280,7 @@ class MainWindow(QMainWindow):
 
         def separate(proj, selected, progress, lo):
             engine.separate(proj, mode, lambda p, m: progress(lo + p * (0.97 - lo), m), selected=selected,
-                            feedback=log)
+                            feedback=log, target_tracks=target or None)
             progress(0.97, "Recherche des zones douteuses…")
             D.compute_project_doubts(proj, log.doubt_threshold("separation"))
             progress(1.0, "Terminé")
@@ -315,7 +330,7 @@ class MainWindow(QMainWindow):
                 inst, name = dlg.result_values()
                 actions.rename_stem(p, key, inst, name, log)
                 self.reload_project()
-                self.status_msg.setText("Piste renommée, correction enregistrée dans le journal")
+                self.status_msg.setText("Piste renommée")
         elif action == "split":
             dlg = SplitDialog(p, key, self.tracks_player, self)
             if dlg.exec() and dlg.parts:
@@ -372,14 +387,14 @@ class MainWindow(QMainWindow):
         self.project.doubts[key] = D.remove_zone(self.project.doubts.get(key, []), a, b)
         self.project.save()
         self.tracks.refresh_doubts()
-        self.status_msg.setText("Merci : vérification enregistrée" if verdict == "ok" else "Correction enregistrée")
+        self.status_msg.setText("Vérification enregistrée" if verdict == "ok" else "Correction enregistrée")
 
     # ------------------------------------------------------------------ corrections
     def flag_separation(self, stem: str, start: float, end: float) -> None:
         if not self.project:
             return
         if self.busy:
-            QMessageBox.information(self, "Patiente un instant", "Un traitement est déjà en cours.")
+            QMessageBox.information(self, "Traitement en cours", "Un traitement est déjà en cours. Attendez qu'il se termine ou annulez-le.")
             return
         self.tracks_player.pause()
         dlg = SeparationFlagDialog(self.project, stem, start, end, self.engine, self.log, self.tracks_player, self)

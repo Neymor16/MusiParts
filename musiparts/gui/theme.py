@@ -61,6 +61,10 @@ QPushButton#Flag {{ color: {WARNING}; }}
 QPushButton#Flag:hover {{ border-color: {WARNING}; }}
 QPushButton#Flag:disabled {{ color: #6b5a3a; }}
 QPushButton#Danger {{ color: {DANGER}; }}
+QPushButton#Segment {{ padding: 6px 14px; }}
+QPushButton#Tool {{ padding: 5px 10px; }}
+QPushButton#Tool:checked {{ background: {ACCENT}; color: white; border-color: {ACCENT}; }}
+QPushButton#Segment:checked {{ background: {ACCENT}; color: white; border-color: {ACCENT}; }}
 QPushButton#Toggle {{ padding: 4px 0; min-width: 28px; max-width: 28px; font-weight: 700; border-radius: 7px; }}
 QPushButton#Toggle:checked {{ background: {ACCENT}; color: white; border: none; }}
 QPushButton#ToggleSolo:checked {{ background: {WARNING}; color: #1a1300; border: none; }}

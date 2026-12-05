@@ -94,3 +94,73 @@ def test_cancel_button_sets_flag():
     assert seen.get("cancel") and not w.busy and not CANCEL.is_set()
     assert w.status_msg.text() == "Annulé"
     w.close()
+
+
+def test_piano_roll_editing():
+    """Ajouter, déplacer, allonger, supprimer une note à la souris, puis annuler / rétablir."""
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from musiparts.gui.widgets import PianoRoll
+
+    app = QApplication.instance() or QApplication([])
+    roll = PianoRoll()
+    roll.resize(840, 300)
+    roll.show()
+    roll.snap = 0.125
+    roll.set_notes([(1.0, 1.5, 60, 80)], 8.0, "#7c5cff")
+    edits = []
+    roll.notesEdited.connect(lambda a, d: edits.append(a))
+    app.processEvents()
+    geom = roll._geom()
+    r = roll._note_rect(roll.notes[0], geom)
+
+    # déplacer la note : +1 s et deux demi-tons plus haut
+    lo, hi, left, w, row = geom
+    start = QPoint(int(r.center().x()), int(r.center().y()))
+    end = QPoint(int(start.x() + w / 8), int(start.y() - 2 * row))
+    QTest.mousePress(roll, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    QTest.mouseMove(roll, end)
+    QTest.mouseRelease(roll, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+    n = roll.notes[0]
+    assert edits[-1] == "move" and n[2] == 62 and abs(n[0] - 2.0) < 0.13 and abs((n[1] - n[0]) - 0.5) < 1e-6
+
+    # allonger par le bord droit
+    r = roll._note_rect(n, roll._geom())
+    edge = QPoint(int(r.right() - 2), int(r.center().y()))
+    to = QPoint(int(edge.x() + w / 8), edge.y())
+    QTest.mousePress(roll, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, edge)
+    QTest.mouseMove(roll, to)
+    QTest.mouseRelease(roll, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, to)
+    assert edits[-1] == "resize" and roll.notes[0][1] - roll.notes[0][0] > 1.3
+
+    # ajouter une note par double-clic dans le vide
+    QTest.mouseDClick(roll, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      QPoint(int(left + w * 6 / 8), int(row * 3)))
+    assert "add" in edits and len(roll.notes) == 2
+
+    # supprimer au clavier, annuler, rétablir
+    QTest.keyClick(roll, Qt.Key.Key_Delete)
+    assert len(roll.notes) == 1
+    roll.undo()
+    assert len(roll.notes) == 2
+    roll.redo()
+    assert len(roll.notes) == 1
+    roll.undo(); roll.undo(); roll.undo(); roll.undo()
+    assert roll.notes == [(1.0, 1.5, 60, 80)]
+    roll.close()
+
+
+def test_score_errors_are_explained():
+    from musiparts.core.score_errors import ScoreError, classify
+
+    e = classify(PermissionError(13, "Permission denied"), "export")
+    assert e.code == "P-ACCES"
+    e = classify(Exception("In part (Piano), measure (3): Cannot convert inexpressible durations to MusicXML."),
+                 "notation")
+    assert e.code == "P-RYTHME" and "tempo" in e.solution
+    assert classify(RuntimeError("Verovio n'a pas pu lire la partition."), "dessin").code == "P-DESSIN"
+    assert ScoreError.wrap(MemoryError(), "transcription").code == "P-MEMOIRE"
+    assert "Que faire" in classify(ValueError("??"), "notation").message

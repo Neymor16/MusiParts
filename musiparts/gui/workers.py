@@ -31,6 +31,10 @@ class Worker(QThread):
 
 
 def _friendly(exc: Exception) -> str:
+    from musiparts.core.score_errors import ScoreError
+
+    if isinstance(exc, ScoreError):
+        return exc.message
     msg = str(exc) or exc.__class__.__name__
     low = msg.lower()
     if "unsupported url" in low:
@@ -38,7 +42,7 @@ def _friendly(exc: Exception) -> str:
     if "private" in low or "sign in" in low or "login" in low:
         return "Ce contenu est privé ou demande une connexion."
     if "urlopen" in low or "connection" in low or "timed out" in low or "getaddrinfo" in low:
-        return "Problème de connexion Internet. Vérifie ta connexion puis réessaie."
+        return "Connexion Internet impossible. Vérifiez votre connexion puis réessayez."
     if "out of memory" in low or "memoryerror" in low:
-        return "Mémoire insuffisante. Essaie le mode Rapide ou un morceau plus court."
+        return "Mémoire insuffisante. Essayez le mode Rapide ou un morceau plus court."
     return msg[-500:]
