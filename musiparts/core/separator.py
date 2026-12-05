@@ -229,6 +229,20 @@ def _dml_adapter() -> str | None:
     return real[0] if real else None
 
 
+def dml_status() -> str:
+    """Diagnostic DirectML (pour l'autotest)."""
+    try:
+        import torch_directml
+    except Exception as exc:  # noqa: BLE001
+        return f"indisponible ({exc.__class__.__name__}: {exc})"[:200]
+    try:
+        n = torch_directml.device_count()
+        names = [torch_directml.device_name(i) for i in range(n)]
+        return f"{n} carte(s) : {', '.join(names) or '-'} ; disponible={torch_directml.is_available()}"
+    except Exception as exc:  # noqa: BLE001
+        return f"erreur ({exc!r})"[:200]
+
+
 def _cuda_name() -> str | None:
     if _GPU_FAILED or os.environ.get("MUSIPARTS_CPU"):
         return None

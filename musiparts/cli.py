@@ -115,6 +115,7 @@ def selftest(separation: bool = False) -> int:
         ("verovio", lambda: __import__("verovio").toolkit().getVersion()),
         ("tagger", lambda: __import__("musiparts.core.tagger", fromlist=["x"]).labels()[0]),
         ("Qt", lambda: __import__("PySide6").__version__),
+        ("DirectML", lambda: __import__("musiparts.core.separator", fromlist=["x"]).dml_status()),
         ("calcul sur", lambda: __import__("musiparts.core.separator", fromlist=["x"]).compute_device()[1]),
     ]
     for name, fn in checks:

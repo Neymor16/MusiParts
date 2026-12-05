@@ -65,6 +65,9 @@ jobs:
           pip install -r requirements.txt -r requirements-build.txt
           pip install basic-pitch==0.4.0 --no-deps
           python -c "import torch; print('torch', torch.__version__)"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python -c "import torch_directml as d; print('DirectML', d.device_count(), [d.device_name(i) for i in range(d.device_count())])" || true
+          fi
       - name: Version
         id: v
         shell: bash
