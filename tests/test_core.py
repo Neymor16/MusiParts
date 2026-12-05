@@ -347,3 +347,29 @@ def test_manual_choice_is_respected():
     st2 = Stem("guitar", "stems/guitar.flac")
     V.verify_stem(st2, melody(), tag=tag)
     assert st2.inst == "flute" and st2.check == "renamed:Guitare"
+
+
+def test_autofix_sharpen_reduces_bleed_and_keeps_sum():
+    from musiparts.core.autofix import sharpen
+
+    t = np.arange(SR * 2) / SR
+    a = 0.4 * np.sin(2 * np.pi * 440 * t)
+    b = 0.4 * np.sin(2 * np.pi * 1250 * t)
+    st = lambda x: np.stack([x, x], 1).astype(np.float32)
+    seg = {"x": st(a + 0.3 * b), "y": st(0.7 * b)}      # x « bave » : il contient 30 % de y
+    out = sharpen(seg)
+    assert np.allclose(out["x"] + out["y"], seg["x"] + seg["y"], atol=1e-4)
+    leak_before = np.abs(np.fft.rfft(seg["x"][:, 0]))[2500]
+    leak_after = np.abs(np.fft.rfft(out["x"][:, 0]))[2500]
+    assert leak_after < 0.2 * leak_before
+
+
+def test_presence_ratio_and_register_pair():
+    from musiparts.core.separator import _register_pair, presence_ratio
+
+    mix = melody()
+    assert presence_ratio(mix, mix) > 0.5
+    assert presence_ratio(mix * 0.001, mix) == 0.0          # simple fuite, 60 dB sous le mélange
+    assert _register_pair(["violin", "cello"]) == ("cello", "violin")
+    assert _register_pair(["violin", "viola"]) is None or _register_pair(["violin", "viola"])[1] == "violin"
+    assert _register_pair(["violin"]) is None

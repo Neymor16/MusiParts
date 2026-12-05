@@ -89,7 +89,7 @@ def judge(key: str, inst: str, scores: dict[str, float], rms_db: float, is_other
     own = max((scores.get(k, 0.0) for k in fam), default=0.0)
     thr = I.get(inst).threshold
     rivals = [k for k in found if k not in fam]
-    if own >= thr and not (rivals and scores[rivals[0]] >= 3 * own and scores[rivals[0]] >= 2 * I.get(rivals[0]).threshold):
+    if own >= thr and not (rivals and scores[rivals[0]] >= 2 * own and scores[rivals[0]] >= 2 * I.get(rivals[0]).threshold):
         return "ok", None
     if rivals and scores[rivals[0]] >= 1.3 * own:
         return f"renamed:{I.get(inst).name}", rivals[0]

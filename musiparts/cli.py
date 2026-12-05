@@ -37,12 +37,14 @@ def main(argv: list[str]) -> int:
     j = sub.add_parser("journal", help="statistiques et export du journal d'erreurs")
     j.add_argument("--export", type=Path)
 
-    sub.add_parser("selftest", help="vérifie que les composants embarqués se chargent")
+    st = sub.add_parser("selftest", help="vérifie que les composants embarqués se chargent")
+    st.add_argument("--separation", action="store_true",
+                    help="sépare aussi un court extrait synthétique (vérifie la carte graphique)")
 
     a = ap.parse_args(argv)
 
     if a.cmd == "selftest":
-        return selftest()
+        return selftest(a.separation)
 
     if a.cmd == "separer":
         from musiparts.core.importer import import_source
@@ -101,7 +103,7 @@ def _transcribe_all(proj, keys, pdf: bool) -> None:
             print(f"  {key:8s} {kind:9s} {f}")
 
 
-def selftest() -> int:
+def selftest(separation: bool = False) -> int:
     ok = True
     checks = [
         ("ffmpeg", lambda: __import__("musiparts.paths", fromlist=["x"]).ffmpeg_exe()),
@@ -113,6 +115,7 @@ def selftest() -> int:
         ("verovio", lambda: __import__("verovio").toolkit().getVersion()),
         ("tagger", lambda: __import__("musiparts.core.tagger", fromlist=["x"]).labels()[0]),
         ("Qt", lambda: __import__("PySide6").__version__),
+        ("calcul sur", lambda: __import__("musiparts.core.separator", fromlist=["x"]).compute_device()[1]),
     ]
     for name, fn in checks:
         try:
@@ -120,7 +123,37 @@ def selftest() -> int:
         except Exception as exc:  # noqa: BLE001
             ok = False
             print(f"FAIL {name:16s} {exc!r}")
+    if separation:
+        ok = _selftest_separation() and ok
     return 0 if ok else 1
+
+
+def _selftest_separation() -> bool:
+    """Sépare 6 s de signal synthétique avec HT-Demucs (et la carte graphique si elle est disponible)."""
+    import tempfile
+    import time
+    from pathlib import Path
+
+    import numpy as np
+
+    from musiparts.core import audio
+    from musiparts.core import separator as S
+
+    t = np.arange(6 * audio.SR) / audio.SR
+    y = 0.3 * np.sin(2 * np.pi * 220 * t) + 0.2 * np.sign(np.sin(2 * np.pi * 2 * t)) * (np.random.rand(len(t)) - 0.5)
+    work = Path(tempfile.mkdtemp())
+    wav = audio.save(work / "x.wav", np.stack([y, y], 1).astype(np.float32))
+    dev = S.compute_device()[1]
+    t0 = time.time()
+    try:
+        res = S.SeparationEngine().run_model(S.MODEL_6S, wav, work / "out")
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL séparation      {exc!r}")
+        return False
+    used = S.compute_device()[1]
+    note = "" if used == dev else f" (échec sur {dev}, refait sur {used})"
+    print(f"OK   séparation       {len(res)} pistes en {time.time() - t0:.0f} s sur {used}{note}")
+    return True
 
 
 if __name__ == "__main__":

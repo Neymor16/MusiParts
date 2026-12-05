@@ -56,7 +56,8 @@ est téléchargé une fois pour toutes.
 | Étape | Outil |
 |---|---|
 | Import par lien | [yt-dlp](https://github.com/yt-dlp/yt-dlp) + ffmpeg (embarqué). Spotify étant protégé, on lit le titre et l'artiste puis on cherche le morceau sur YouTube. |
-| Séparation | [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) : HT-Demucs 6 pistes (mode Rapide), BS-RoFormer pour la voix + HT-Demucs (Haute qualité) |
+| Séparation | [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) : HT-Demucs 6 pistes (mode Rapide), BS-RoFormer SW 6 pistes (Haute qualité), puis modèle « vents » sur « Autres », partage grave / aigu, vérification des instruments et nettoyage automatique des passages mélangés |
+| Carte graphique | NVIDIA (CUDA) ou, sous Windows, AMD / Intel / NVIDIA via DirectML ; repli automatique sur le processeur |
 | Corrections de séparation | filtre anti-fuite (masque de Wiener entre deux pistes), recalcul de la zone avec un autre modèle, recalcul plus précis, lissage des artefacts, déplacement vers la bonne piste |
 | Transcription | [Basic Pitch](https://github.com/spotify/basic-pitch) (modèle ONNX) ; batterie : détection d'attaques + classification grosse caisse / caisse claire / charleston |
 | Corrections de partition | recalcul instantané de la zone avec d'autres seuils, octave, une note à la fois, grille rythmique, tempo ×2 / ÷2, édition note par note |

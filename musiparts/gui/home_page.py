@@ -63,8 +63,13 @@ class HomePage(QWidget):
         root.addLayout(modes)
         from PySide6.QtWidgets import QCheckBox
 
-        self.manual = QCheckBox("Je choisis moi-même les instruments présents (mode manuel, pré-rempli par la reconnaissance)")
+        self.manual = QCheckBox("Ajouter des instruments à la main (seulement s'il en manque : MusiParts cherche déjà tous les instruments)")
         root.addWidget(self.manual)
+        self.device_lab = label("", "Small")
+        root.addWidget(self.device_lab)
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(300, self._show_device)
 
         go = QHBoxLayout()
         go.addStretch(1)
@@ -99,6 +104,17 @@ class HomePage(QWidget):
                              "Utilise MusiParts pour un usage personnel, sur des morceaux que tu as le droit d'utiliser.",
                              "Small", wrap=True))
         self.refresh()
+
+    def _show_device(self) -> None:
+        try:
+            from musiparts.core.separator import compute_device
+
+            kind, desc = compute_device()
+        except Exception:  # noqa: BLE001
+            return
+        tip = "" if kind != "cpu" else (" — sans carte graphique reconnue, la Haute qualité est lente "
+                                        "(≈ 4 min par minute de musique)")
+        self.device_lab.setText(f"Calcul sur : {desc}{tip}")
 
     def mode(self) -> str:
         b = self.mode_group.checkedButton()

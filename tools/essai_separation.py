@@ -30,6 +30,7 @@ def main() -> None:
             print(f"   {int(p * 100):3d} % {m}", flush=True)
 
     SeparationEngine().separate(proj, mode, progress, selected=sel)
+    print(f"   rangées dans Autres (moins de 10 %) : {proj.moved_to_other} ; passages nettoyés : {len(proj.autofixed)}")
     print(f"   séparation : {time.time() - t:.0f} s", flush=True)
     for k, st in proj.stems.items():
         state = "ÉCARTÉE" if st.hidden else "visible"

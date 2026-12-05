@@ -5,6 +5,7 @@ Moteur : audio-separator (modèles HT-Demucs et RoFormer, téléchargés au prem
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -28,10 +29,13 @@ MODEL_VOCALS_ALT = "mel_band_roformer_kim_ft_unwa.ckpt"     # Mel-Band RoFormer,
 MODEL_WOODWINDS = "17_HP-Wind_Inst-UVR.pth"                 # bois / reste
 MODEL_DRUMSEP = "MDX23C-DrumSep-aufr33-jarredou.ckpt"       # grosse caisse, caisse claire, toms, charleston…
 MODEL_KARAOKE = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"  # voix principale / chœurs
+MODEL_SW = "BS-Roformer-SW.ckpt"   # BS-RoFormer 6 pistes (jarredou) : nettement plus propre que HT-Demucs
+
+MIN_PRESENCE = 0.10   # une piste jouée moins de 10 % du morceau rejoint « Autres »
 
 MODES = {
     "fast": ("Rapide", "HT-Demucs 6 pistes. Quelques minutes sur un PC classique."),
-    "quality": ("Haute qualité", "Voix isolée par BS-RoFormer, puis HT-Demucs. Sans carte graphique : ≈ 8 min par minute de musique."),
+    "quality": ("Haute qualité", "BS-RoFormer 6 pistes, bien plus propre. Sans carte graphique : ≈ 4 min par minute de musique."),
 }
 
 STRATEGIES = {
@@ -71,6 +75,31 @@ class Candidate:
     end: int
     changes: dict[str, np.ndarray] = field(default_factory=dict)   # clé de piste -> segment [start:end]
     params: dict = field(default_factory=dict)
+
+
+def presence_ratio(stem: np.ndarray, mix: np.ndarray, win: int = SR // 10) -> float:
+    """Part du morceau où la piste joue vraiment : assez forte dans l'absolu (-45 dB) ET dans le mélange
+    (pas plus de 25 dB sous le mélange : une simple fuite ne compte pas)."""
+    a = stem.mean(axis=1) if stem.ndim == 2 else stem
+    b = mix.mean(axis=1) if mix.ndim == 2 else mix
+    n = min(len(a), len(b)) // win
+    if n == 0:
+        return 0.0
+    ra = np.sqrt(np.mean(a[: n * win].reshape(n, win).astype(np.float64) ** 2, axis=1))
+    rb = np.sqrt(np.mean(b[: n * win].reshape(n, win).astype(np.float64) ** 2, axis=1))
+    da, db = 20 * np.log10(np.maximum(ra, 1e-6)), 20 * np.log10(np.maximum(rb, 1e-6))
+    return float(np.mean((da > -45) & (da > db - 25)))
+
+
+def _register_pair(keys: list[str]) -> tuple[str, str] | None:
+    """Deux instruments de registres nettement différents (au moins une sixte d'écart) : le plus grave
+    et le plus aigu. Sinon None (on ne peut pas les séparer par la hauteur)."""
+    from musiparts.core import instruments as I
+
+    ks = sorted(set(keys), key=lambda k: I.get(k).register)
+    if len(ks) < 2 or I.get(ks[-1]).register - I.get(ks[0]).register < 8:
+        return None
+    return ks[0], ks[-1]
 
 
 def stem_key(filename: str) -> str | None:
@@ -173,17 +202,58 @@ def _install_tqdm_hook() -> None:
     _HOOKED = True
 
 
-_MODEL_LABELS = {"model_bs_roformer": "BS-RoFormer", "mel_band_roformer": "Mel-RoFormer", "htdemucs": "Demucs",
+_MODEL_LABELS = {"BS-Roformer-SW": "BS-RoFormer 6 pistes", "model_bs_roformer": "BS-RoFormer", "mel_band_roformer": "Mel-RoFormer", "htdemucs": "Demucs",
                  "MDX23C": "MDX23C", "HP-Wind": "vents", "karaoke": "chœurs"}
 
 
-def _has_gpu() -> bool:
+_GPU_FAILED = False      # la carte graphique a échoué une fois : on reste sur le processeur
+
+
+def _dml_adapter() -> str | None:
+    """Nom de la carte graphique utilisable via DirectML (Windows : AMD, Intel, NVIDIA), sinon None."""
+    if _GPU_FAILED or os.environ.get("MUSIPARTS_CPU"):
+        return None
+    try:
+        import torch_directml
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        if not torch_directml.is_available():
+            return None
+        names = [torch_directml.device_name(i) for i in range(torch_directml.device_count())]
+    except Exception:  # noqa: BLE001
+        return None
+    if os.environ.get("MUSIPARTS_DML_ANY"):        # tests : accepte le rendu logiciel de Windows
+        return names[0] if names else None
+    real = [n for n in names if "basic render" not in n.lower() and "warp" not in n.lower()]
+    return real[0] if real else None
+
+
+def _cuda_name() -> str | None:
+    if _GPU_FAILED or os.environ.get("MUSIPARTS_CPU"):
+        return None
     try:
         import torch
-        return bool(torch.cuda.is_available() or (getattr(torch.backends, "mps", None)
-                                                  and torch.backends.mps.is_available()))
+        if torch.cuda.is_available():
+            return torch.cuda.get_device_name(0)
     except Exception:  # noqa: BLE001
-        return False
+        pass
+    return None
+
+
+def compute_device() -> tuple[str, str]:
+    """(type, description) : cuda / directml / cpu."""
+    name = _cuda_name()
+    if name:
+        return "cuda", f"carte graphique {name} (CUDA)"
+    name = _dml_adapter()
+    if name:
+        return "directml", f"carte graphique {name} (DirectML)"
+    return "cpu", f"processeur ({os.cpu_count() or 1} cœurs)"
+
+
+def _has_gpu() -> bool:
+    return compute_device()[0] != "cpu"
 
 
 def _patch_downloads() -> None:
@@ -231,11 +301,12 @@ class SeparationEngine:
 
         import audio_separator.separator.architectures  # noqa: F401  (charge les modules à patcher)
         _install_tqdm_hook()
-        key = (model, shifts)
+        key = (model, shifts, compute_device()[0])
         sep = self._cache.get(key)
         if sep is None:
             sep = Separator(
                 log_level=logging.WARNING,
+                use_directml=compute_device()[0] == "directml",
                 model_file_dir=str(self.model_dir),
                 output_dir=str(out_dir or tempfile.gettempdir()),
                 output_format="WAV",
@@ -267,21 +338,38 @@ class SeparationEngine:
             clean = out_dir / ("input" + wav.suffix)
             shutil.copy2(wav, clean)
             wav = clean
-        if progress:
-            TRACKER.start(progress, lo, hi, 1)
-        try:
-            sep = self._separator(model, shifts, out_dir)
+        global _GPU_FAILED
+        from musiparts.core.download import Cancelled
+
+        while True:
             if progress:
-                # le message de téléchargement ne doit pas rester affiché pendant le calcul
-                name = next((v for k, v in _MODEL_LABELS.items() if k.lower() in model.lower()), model)
-                progress(lo, f"Séparation avec le modèle {name} en cours…"
-                         + ("" if _has_gpu() else " (sans carte graphique, compte plusieurs minutes)"))
-                n_models = 4 if model == MODEL_4S_FT else 1   # Demucs : une passe par « shift » et sous-modèle
-                TRACKER.start(progress, lo, hi, shifts * n_models if model.endswith(".yaml") else 1,
-                              label=f"Séparation avec {name}")
-            files = sep.separate(str(wav))
-        finally:
-            TRACKER.stop()
+                TRACKER.start(progress, lo, hi, 1)
+            device, where = compute_device()
+            try:
+                sep = self._separator(model, shifts, out_dir)
+                if progress:
+                    # le message de téléchargement ne doit pas rester affiché pendant le calcul
+                    name = next((v for k, v in _MODEL_LABELS.items() if k.lower() in model.lower()), model)
+                    progress(lo, f"Séparation avec le modèle {name} sur {where}…"
+                             + ("" if device != "cpu" else " (compte plusieurs minutes)"))
+                    n_models = 4 if model == MODEL_4S_FT else 1   # Demucs : une passe par « shift » et sous-modèle
+                    TRACKER.start(progress, lo, hi, shifts * n_models if model.endswith(".yaml") else 1,
+                                  label=f"Séparation avec {name}")
+                files = sep.separate(str(wav))
+                break
+            except Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if device == "cpu":
+                    raise
+                # la carte graphique a échoué (pilote, mémoire…) : on refait le calcul sur le processeur
+                log.warning("Échec sur %s (%s) : nouvel essai sur le processeur", where, exc)
+                _GPU_FAILED = True
+                self._cache = {}
+                if progress:
+                    progress(lo, "La carte graphique a échoué : calcul sur le processeur…")
+            finally:
+                TRACKER.stop()
         result: dict[str, Path] = {}
         for f in files:
             p = Path(f)
@@ -296,132 +384,186 @@ class SeparationEngine:
 
     # ------------------------------------------------------------------ séparation complète
     def separate(self, project: Project, mode: str = "fast", progress: Progress = _noop,
-                 min_active: float = 0.02, selected: list[str] | None = None, feedback=None) -> Project:
-        """Sépare le morceau.
+                 min_active: float = 0.02, selected: list[str] | None = None, feedback=None,
+                 min_presence: float = MIN_PRESENCE) -> Project:
+        """Sépare le morceau en partant du principe qu'il y a beaucoup d'instruments :
 
-        selected=None : mode automatique (les pistes jugées vides sont écartées mais récupérables).
-        selected=[...] : mode manuel, l'utilisateur a coché les instruments présents ; ce qui n'est pas
-        coché rejoint « Autres »."""
+        1. modèle 6 pistes (HT-Demucs en mode Rapide, BS-RoFormer SW en Haute qualité) ;
+        2. extraction des instruments à vent dans « Autres » (modèle dédié) ;
+        3. reconnaissance d'instrument sur chaque piste (vérification, renommage) ;
+        4. « Autres » est partagé grave / aigu quand on y reconnaît deux instruments de registres différents ;
+        5. une piste jouée moins de `min_presence` du morceau rejoint « Autres » ;
+        6. correction automatique des passages où deux pistes se partagent le même son.
+
+        selected=[...] : mode manuel, en complément (instruments à garder même s'ils jouent peu)."""
         from musiparts.core import instruments as I
+        from musiparts.core import verify as V
+        from musiparts.core.download import check_cancel
 
         work = Path(tempfile.mkdtemp(prefix="musiparts_sep_"))
         try:
             stems: dict[str, np.ndarray] = {}
             models: dict[str, str] = {}
+            inst_of: dict[str, str] = {}
             src = project.source_wav
-            if mode == "quality":
-                progress(0.05, "Isolation de la voix (BS-RoFormer)… le premier lancement télécharge le modèle")
-                voc = self.run_model(MODEL_VOCALS, src, work / "voc", progress=progress, lo=0.05, hi=0.4)
-                stems["vocals"] = audio.load(voc["vocals"])
-                models["vocals"] = MODEL_VOCALS
-                inst_path = voc.get("instrumental") or voc.get("other")
-                progress(0.4, "Séparation des instruments (HT-Demucs 6 pistes)…")
-                six = self.run_model(MODEL_6S, inst_path, work / "six", progress=progress, lo=0.4, hi=0.75)
-                for k, p in six.items():
-                    if k == "vocals":   # résidu de voix : on le range dans « Autres »
-                        continue
-                    stems[k] = audio.load(p)
-                    models[k] = MODEL_6S
-                if "vocals" in six:
-                    stems["other"] = stems.get("other", 0) + audio.load(six["vocals"])
-            else:
-                progress(0.05, "Séparation (HT-Demucs 6 pistes)… le premier lancement télécharge le modèle")
-                six = self.run_model(MODEL_6S, src, work / "six", progress=progress, lo=0.05, hi=0.75)
-                for k, p in six.items():
-                    stems[k] = audio.load(p)
-                    models[k] = MODEL_6S
-
-            n = len(audio.load(src))
+            main = MODEL_SW if mode == "quality" else MODEL_6S
+            label = "BS-RoFormer 6 pistes" if mode == "quality" else "HT-Demucs 6 pistes"
+            progress(0.03, f"Séparation ({label})… le premier lancement télécharge le modèle")
+            six = self.run_model(main, src, work / "six", progress=progress, lo=0.03, hi=0.62)
+            for k, p in six.items():
+                stems[k] = audio.load(p)
+                models[k] = main
+            mix = audio.load(src)
+            n = len(mix)
             for k in list(stems):
                 stems[k] = _fit_length(stems[k], n)
             stems.setdefault("other", np.zeros((n, 2), dtype=np.float32))
+            sel = set(selected or [])
 
-            progress(0.76, "Reconnaissance des instruments dans chaque piste…")
-            scores = {k: self._tag(v) for k, v in stems.items()}
-            ratios = {k: audio.active_ratio(v) for k, v in stems.items()}
-            hidden: set[str] = set()
-            inst_of: dict[str, str] = {}
-            names: dict[str, str] = {}
-
+            # --- instruments à vent (bois et cuivres) extraits de « Autres »
             if selected is not None:
-                sel = set(selected)
-                for k in [k for k in stems if k != "other" and k not in sel]:
-                    stems["other"] = stems["other"] + stems.pop(k)
-            else:
-                for k in [k for k in stems if k != "other"]:
-                    if self._looks_empty(k, stems[k], scores[k], ratios[k], min_active):
-                        hidden.add(k)
-
-            # --- bois (modèle dédié appliqué à « Autres »)
-            wood_keys = [k for k, i in I.CATALOG.items() if i.source == "woodwinds"]
-            want_wood = (any(k in wood_keys for k in selected) if selected is not None
-                         else max(scores["other"].get(k, 0) for k in wood_keys) >= 0.15)
-            if want_wood and audio.active_ratio(stems["other"]) > min_active:
-                progress(0.8, "Extraction des instruments à vent (bois et cuivres)…")
+                want_wind = bool(sel & I.WINDS)
+            else:   # seulement si on entend des vents dans « Autres » (sinon le modèle invente une piste)
+                pre = self._tag_detail(stems["other"]) if presence_ratio(stems["other"], mix) >= min_active else None
+                want_wind = bool(pre) and any(pre[0].get(k, 0) >= 0.5 * I.get(k).threshold for k in I.WINDS)
+            if want_wind:
+                check_cancel()
+                progress(0.63, "Extraction des instruments à vent (bois et cuivres)…")
                 try:
                     wav = audio.save(work / "other.wav", stems["other"])
-                    res = self.run_model(MODEL_WOODWINDS, wav, work / "wood", progress=progress, lo=0.8, hi=0.9)
+                    res = self.run_model(MODEL_WOODWINDS, wav, work / "wood", progress=progress, lo=0.63, hi=0.75)
                     wood = _fit_length(audio.load(res["woodwinds"]), n)
-                    if audio.active_ratio(wood) > min_active:
+                    tw = self._tag_detail(wood) if presence_ratio(wood, mix) > min_active else None
+                    heard_w = V.heard(tw[0]) if tw else []
+                    if tw is not None and (selected is not None or any(k in I.WINDS for k in heard_w)):
                         stems["woodwinds"] = wood
                         stems["other"] = stems["other"] - wood
                         models["woodwinds"] = MODEL_WOODWINDS
-                        sc = self._tag(wood)
-                        scores["woodwinds"] = sc
-                        chosen = [k for k in (selected or []) if k in wood_keys]
-                        inst_of["woodwinds"] = (chosen[0] if len(chosen) == 1 else
-                                                max(wood_keys, key=lambda k: sc.get(k, 0)) if selected is None
-                                                else "woodwinds")
-                except Exception as exc:  # le modèle bois est un bonus
-                    log.warning("Extraction des bois impossible : %s", exc)
+                        chosen = [k for k in sel if k in I.WINDS]
+                        if len(chosen) == 1:
+                            inst_of["woodwinds"] = chosen[0]
+                except Exception as exc:  # le modèle « vents » est un plus
+                    log.warning("Extraction des vents impossible : %s", exc)
 
-            # --- « Autres » : nom, ou découpage grave/aigu si l'utilisateur a coché deux instruments
-            residual = [k for k in (selected or []) if I.get(k).source == "residual" and k != "other"]
-            if selected is not None and len(residual) >= 2:
-                progress(0.9, "Partage de « Autres » entre les instruments cochés (grave / aigu)…")
+            # --- mode manuel : les instruments non cochés qui ont leur propre modèle rejoignent « Autres »
+            if selected is not None:
+                for k in [k for k in stems if k in I.MODEL_SOURCES and k not in sel]:
+                    stems["other"] = stems["other"] + stems.pop(k)
+
+            # --- reconnaissance des instruments dans chaque piste
+            check_cancel()
+            progress(0.76, "Reconnaissance des instruments dans chaque piste…")
+            tags = {k: self._tag_detail(v) for k, v in stems.items()}
+            hidden: set[str] = set()
+            for k in [k for k in stems if k != "other"]:
+                if presence_ratio(stems[k], mix) < min_active or self._looks_empty(
+                        k, stems[k], tags[k][0] if tags[k] else {}, audio.active_ratio(stems[k]), min_active):
+                    hidden.add(k)
+
+            # --- « Autres » partagé grave / aigu (instruments cochés, ou reconnus en mode automatique)
+            check_cancel()
+            if selected is not None:
+                residual = [k for k in sel if I.get(k).source == "residual" and k != "other"]
+            else:
+                heard = V.heard(tags["other"][0]) if tags.get("other") else []
+                residual = [k for k in heard if I.get(k).source == "residual" and k not in ("other", "strings")]
+            pair = _register_pair(residual)
+            notes, cut = None, None
+            if (not pair and selected is None and residual and set(residual) <= I.FAMILIES["strings"]
+                    and presence_ratio(stems["other"], mix) >= min_presence):
+                # cordes : un seul instrument reconnu, mais un pupitre grave ET un pupitre aigu ?
+                from musiparts.core.split import auto_split_pitch, detect_notes
+
+                progress(0.8, "Recherche d'un pupitre grave et d'un pupitre aigu dans les cordes…")
+                notes = detect_notes(stems["other"])
+                pitches = np.array([x[2] for x in notes]) if notes else np.array([])
+                if len(pitches) >= 20:
+                    c = auto_split_pitch(notes)
+                    lo_share, hi_share = float(np.mean(pitches < c - 2)), float(np.mean(pitches > c + 2))
+                    if 50 <= c <= 64 and min(lo_share, hi_share) >= 0.2:
+                        pair, cut = ("cello", "violin"), c
+            if pair and presence_ratio(stems["other"], mix) >= min_presence:
                 from musiparts.core.split import split_by_register
 
-                pair = sorted(residual, key=lambda k: I.get(k).register)
-                lo_k, hi_k = pair[0], pair[-1]
-                cut = int(round((I.get(lo_k).register + I.get(hi_k).register) / 2))
-                low, high, rest = split_by_register(stems["other"], cut)
-                stems[lo_k], stems[hi_k], stems["other"] = low, high, rest
-                inst_of[lo_k], inst_of[hi_k] = lo_k, hi_k
-                if len(residual) > 2:
-                    names["other"] = "Autres (" + ", ".join(I.get(k).name.lower() for k in pair[1:-1]) + ")"
+                lo_k, hi_k = pair
+                progress(0.82, f"Partage de « Autres » : {I.get(lo_k).name.lower()} / {I.get(hi_k).name.lower()}…")
+                cut = cut or int(round((I.get(lo_k).register + I.get(hi_k).register) / 2))
+                low, high, rest = split_by_register(stems["other"], cut, notes)
+                for key, part in ((lo_k, low), (hi_k, high)):
+                    if presence_ratio(part, mix) >= min_active:
+                        stems[key] = part
+                        inst_of[key] = key
+                        tags[key] = self._tag_detail(part)
+                    else:
+                        rest = rest + part
+                stems["other"] = rest
+                tags["other"] = self._tag_detail(rest)
             elif selected is not None and len(residual) == 1:
-                inst_of["other"] = residual[0]     # confirmé (ou non) par la vérification ci-dessous
+                inst_of["other"] = residual[0]
 
-            progress(0.95, "Enregistrement des pistes…")
-            ratios = {k: audio.active_ratio(v) for k, v in stems.items()}
+            # --- règle des 10 % : une piste qui joue peu rejoint « Autres » (sauf instrument coché à la main)
+            moved = []
+            for k in [k for k in stems if k != "other" and k not in hidden]:
+                keep = selected is not None and (k in sel or inst_of.get(k) in sel)
+                if not keep and presence_ratio(stems[k], mix) < min_presence:
+                    stems["other"] = stems["other"] + stems.pop(k)
+                    moved.append(k)
+            if moved:
+                tags["other"] = self._tag_detail(stems["other"])
+
+            # --- enregistrement
+            progress(0.9, "Enregistrement des pistes…")
             project.stems_dir.mkdir(exist_ok=True)
+            for old in project.stems_dir.glob("*.flac"):
+                old.unlink()
             order = ["vocals", "drums", "bass", "guitar", "piano", "woodwinds"]
             project.stems = {}
             keys = sorted(stems, key=lambda x: (order.index(x) if x in order else 50 if x != "other" else 99))
             for k in keys:
-                if k == "other" and ratios.get("other", 0) < min_active and len(stems) > 1:
+                if k == "other" and presence_ratio(stems["other"], mix) < min_active and len(stems) > 1:
                     continue
                 rel = f"stems/{k}.flac"
                 audio.save(project.folder / rel, stems[k])
-                top = dict(sorted(scores.get(k, {}).items(), key=lambda x: -x[1])[:5])
-                project.stems[k] = Stem(key=k, file=rel, model=models.get(k, MODEL_6S),
-                                        active_ratio=round(ratios.get(k, 0.0), 3),
-                                        instrument=inst_of.get(k, ""), name=names.get(k, ""),
-                                        hidden=k in hidden, scores={a: round(b, 3) for a, b in top.items()})
+                project.stems[k] = Stem(key=k, file=rel, model=models.get(k, main),
+                                        active_ratio=round(audio.active_ratio(stems[k]), 3),
+                                        instrument=inst_of.get(k, ""), hidden=k in hidden)
+            project.mode = mode + ("+manuel" if selected is not None else "")
+            project.moved_to_other = [I.get(k).name for k in moved]
 
             # --- vérification : chaque piste contient-elle bien l'instrument dont elle porte le nom ?
-            progress(0.96, "Vérification de l'instrument de chaque piste…")
-            self.verify(project, stems, auto_fix=True, manual=selected is not None, feedback=feedback)
-            project.mode = mode + ("+manuel" if selected is not None else "")
+            progress(0.92, "Vérification de l'instrument de chaque piste…")
+            verify_project(project, stems, auto_fix=True, manual=selected is not None, feedback=feedback,
+                           tags=tags)
+
+            # --- correction automatique des passages douteux
+            check_cancel()
+            progress(0.95, "Nettoyage automatique des passages où deux pistes se mélangent…")
+            try:
+                from musiparts.core.autofix import autofix_project
+
+                autofix_project(project, feedback=feedback)
+            except Exception as exc:  # noqa: BLE001  un plus, pas une étape indispensable
+                log.warning("Nettoyage automatique impossible : %s", exc)
+            for k, st in project.stems.items():
+                st.active_ratio = round(audio.active_ratio(project.load_stem(k)), 3)
             project.save()
             vis = len(project.visible())
-            msg = f"{vis} pistes détectées"
-            if hidden:
-                msg += f" ({len(hidden)} écartée(s) car probablement vide(s))"
+            msg = f"{vis} pistes"
+            if moved:
+                msg += f" ({len(moved)} jouée(s) moins de {int(min_presence * 100)} % du temps, rangée(s) dans « Autres »)"
             progress(1.0, msg)
             return project
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def _tag_detail(self, data: np.ndarray):
+        from musiparts.core import verify as V
+
+        try:
+            return V.tag_detail(data)
+        except Exception as exc:  # la reconnaissance est un plus : sans elle on garde tout
+            log.warning("Reconnaissance des instruments impossible : %s", exc)
+            return None
 
     def verify(self, project: Project, stems: dict | None = None, auto_fix: bool = True, manual: bool = False,
                feedback=None, keys: list[str] | None = None) -> None:
@@ -513,6 +655,8 @@ class SeparationEngine:
 
     def _alt_model_for(self, project: Project, stem: str, strat: str) -> tuple[str, int]:
         current = project.stems[stem].model if stem in project.stems else MODEL_6S
+        if current == MODEL_SW:
+            return (MODEL_6S, 4) if strat == "alt_model" else (MODEL_SW, 1)
         if strat == "precise":
             return current, 4
         if stem == "vocals":
@@ -553,7 +697,7 @@ def tag_audio(data: np.ndarray) -> dict[str, float]:
 
 
 def verify_project(project: Project, stems: dict | None = None, auto_fix: bool = True, manual: bool = False,
-           feedback=None, keys: list[str] | None = None) -> None:
+                   feedback=None, keys: list[str] | None = None, tags: dict | None = None) -> None:
     """Reconnaissance d'instrument sur chaque piste après séparation (voir core/verify.py)."""
     from musiparts.core import instruments as I
     from musiparts.core import verify as V
@@ -565,7 +709,9 @@ def verify_project(project: Project, stems: dict | None = None, auto_fix: bool =
         data = stems[k] if stems is not None and k in stems else project.load_stem(k)
         was_inst = st.inst
         chosen = manual and was_inst != "other" and k != "other"   # instrument coché par l'utilisateur
-        V.verify_stem(st, data, auto_fix=auto_fix, respect_choice=chosen)
+        pre = (tags or {}).get(k)
+        V.verify_stem(st, data, auto_fix=auto_fix, respect_choice=chosen,
+                      tag=(lambda _d, pre=pre: pre) if pre else None)
         if auto_fix and k == "woodwinds" and not st.check.startswith("renamed:"):
             inst, name = V.winds_name(st.contains)
             if manual and was_inst in I.WINDS and {I.family_name(x) for x in st.contains if x in I.WINDS} <= {

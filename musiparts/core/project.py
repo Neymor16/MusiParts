@@ -76,6 +76,8 @@ class Project:
     time_sig: str = "4/4"
     key_sharps: int | None = None          # None : tonalité détectée automatiquement
     detected: dict = field(default_factory=dict)       # instruments reconnus dans le morceau entier
+    moved_to_other: list = field(default_factory=list)  # pistes jouées trop peu, rangées dans « Autres »
+    autofixed: list = field(default_factory=list)       # passages nettoyés automatiquement [piste, début, fin]
     doubts: dict = field(default_factory=dict)         # piste -> [[début, fin, score], ...]
     stems: dict[str, Stem] = field(default_factory=dict)
     scores: dict[str, dict] = field(default_factory=dict)

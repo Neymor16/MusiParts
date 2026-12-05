@@ -265,7 +265,11 @@ class TracksPage(QWidget):
         mode = {"fast": "Rapide", "quality": "Haute qualité"}.get(base, base)
         if manual:
             mode += ", instruments choisis à la main"
-        self.subtitle.setText(f"{len(project.visible())} pistes · mode {mode}")
+        sub = f"{len(project.visible())} pistes · mode {mode}"
+        moved = getattr(project, "moved_to_other", []) or []
+        if moved:
+            sub += " · joué(s) moins de 10 % du temps, rangé(s) dans « Autres » : " + ", ".join(moved)
+        self.subtitle.setText(sub)
         for r in self.rows.values():
             r.setParent(None)
             r.deleteLater()
@@ -343,7 +347,11 @@ class TracksPage(QWidget):
                 row.wave.marks.append((z[0], z[1], DOUBT_COLOR))
             row.wave.update()
         n = len(zones)
-        self.doubt_info.setText(f"{n} zone(s) douteuse(s) à vérifier" if n else "Aucune zone douteuse ✓")
+        txt = f"{n} zone(s) douteuse(s) à vérifier" if n else "Aucune zone douteuse ✓"
+        fixed = len(getattr(self.project, "autofixed", []) or []) if self.project else 0
+        if fixed:
+            txt += f" · {fixed} passage(s) déjà nettoyé(s) automatiquement (↶ sur une piste pour revenir en arrière)"
+        self.doubt_info.setText(txt)
         self.next_doubt.setEnabled(n > 0)
 
     def goto_next_doubt(self) -> None:
