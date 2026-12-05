@@ -395,7 +395,7 @@ class InstrumentPickerDialog(QDialog):
         lay.setContentsMargins(24, 20, 24, 20)
         lay.addWidget(label("Quels instruments jouent dans ce morceau ?", "H1"))
         lay.addWidget(label("J'ai pré-coché ce que j'ai reconnu (★). Corrige si besoin : ce qui n'est pas coché ira dans "
-                            "« Autres ». Voix, batterie, basse, guitare, piano et bois ont leur propre modèle. "
+                            "« Autres ». Voix, batterie, basse, guitare, piano et instruments à vent (bois et cuivres) ont leur propre modèle. "
                             "Pour les autres instruments, si tu en coches deux (ex. violon et violoncelle), "
                             "« Autres » est partagé entre le plus grave et le plus aigu.", "Dim", wrap=True))
         grid = QGridLayout()

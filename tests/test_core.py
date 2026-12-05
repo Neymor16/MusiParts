@@ -314,3 +314,36 @@ def test_verify_stem_fills_contains(tmp_path):
     assert st.contains == ["violin", "flute"]
     assert st.presence["violin"] == [[0.0, 5.0]]
     assert "violon" in V.describe(st) and "flûte" in V.describe(st)
+
+
+def test_stem_key_uses_last_parenthesis():
+    from musiparts.core.separator import stem_key
+
+    assert stem_key("mix_(Instrumental)_model_bs_roformer_ep_317_sdr_12_(Drums)_htdemucs_6s.flac") == "drums"
+    assert stem_key("mix_(Vocals)_model_bs_roformer_ep_317_sdr_12.wav") == "vocals"
+    assert stem_key("x_(No Woodwinds)_17_HP-Wind_Inst-UVR.wav") == "no_woodwinds"
+    assert stem_key("sans_parentheses.wav") is None
+
+
+def test_winds_naming():
+    from musiparts.core import verify as V
+
+    assert V.winds_name(["clarinet", "trombone", "trumpet"]) == ("woodwinds", "Vents (bois et cuivres)")
+    assert V.winds_name(["flute"]) == ("flute", "")
+    assert V.winds_name(["trumpet", "brass"])[0] == "trumpet"
+    # une piste « vents » qui contient des cuivres n'est pas « fausse »
+    assert V.judge("woodwinds", "clarinet", {"clarinet": 0.39, "brass": 0.34, "trombone": 0.2}, -25, False)[0] == "ok"
+
+
+def test_manual_choice_is_respected():
+    from musiparts.core import verify as V
+    from musiparts.core.project import Stem
+
+    st = Stem("violin", "stems/violin.flac", instrument="violin")
+    tag = lambda d: ({"flute": 0.4, "violin": 0.01}, np.array([0.0]), {"flute": np.array([0.4])})
+    V.verify_stem(st, melody(), tag=tag, respect_choice=True)
+    assert st.inst == "violin" and st.check == "mismatch:flute"
+    assert "flûte" in V.describe(st)
+    st2 = Stem("guitar", "stems/guitar.flac")
+    V.verify_stem(st2, melody(), tag=tag)
+    assert st2.inst == "flute" and st2.check == "renamed:Guitare"

@@ -107,8 +107,29 @@ def _download(url: str, dest_wav: Path, progress: Progress, original: str) -> Im
         "ffmpeg_location": ffmpeg_exe(),
     }
     progress(0.05, "Connexion…")
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except Exception as exc:  # noqa: BLE001
+        if "not a bot" not in str(exc).lower() and "sign in" not in str(exc).lower():
+            raise
+        # YouTube demande une connexion : on réessaie avec la session d'un navigateur installé
+        info = None
+        for browser in ("firefox", "edge", "chrome", "brave", "opera", "chromium"):
+            from musiparts.core.download import check_cancel
+
+            check_cancel()
+            try:
+                progress(0.05, f"YouTube demande une connexion : essai avec ta session {browser.capitalize()}…")
+                with yt_dlp.YoutubeDL(dict(opts, cookiesfrombrowser=(browser,))) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        if info is None:
+            raise RuntimeError(
+                "YouTube bloque le téléchargement et demande d'être connecté. Ouvre YouTube dans Firefox "
+                "(connecté à ton compte) puis réessaie, ou télécharge le morceau et dépose le fichier ici.") from exc
     if info and "entries" in info:  # résultat de recherche
         entries = [e for e in info["entries"] if e]
         if not entries:

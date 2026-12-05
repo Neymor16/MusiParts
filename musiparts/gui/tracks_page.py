@@ -294,7 +294,7 @@ class TracksPage(QWidget):
         from musiparts.core import verify as V
 
         text = V.describe(st)
-        status = ("warn" if st.check == "unknown" else "renamed" if st.check.startswith("renamed:")
+        status = ("warn" if st.check == "unknown" or st.check.startswith("mismatch:") else "renamed" if st.check.startswith("renamed:")
                   else "ok" if st.check == "ok" else "")
         tip = V.presence_text(st)
         row.set_check(text, status, ("Où on les entend :\n" + tip) if tip else "")

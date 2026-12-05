@@ -31,7 +31,7 @@ MODEL_KARAOKE = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"  # vo
 
 MODES = {
     "fast": ("Rapide", "HT-Demucs 6 pistes. Quelques minutes sur un PC classique."),
-    "quality": ("Haute qualité", "Voix isolée par BS-RoFormer, puis instruments par HT-Demucs. 2 à 3 fois plus long."),
+    "quality": ("Haute qualité", "Voix isolée par BS-RoFormer, puis HT-Demucs. Sans carte graphique : ≈ 8 min par minute de musique."),
 }
 
 STRATEGIES = {
@@ -73,6 +73,15 @@ class Candidate:
     params: dict = field(default_factory=dict)
 
 
+def stem_key(filename: str) -> str | None:
+    """« mix_(Instrumental)_model_(Drums)_htdemucs_6s.flac » -> « drums » (dernières parenthèses)."""
+    m = _STEM_RE.findall(Path(filename).stem)
+    if not m:
+        return None
+    name = m[-1].strip().lower()
+    return _NAME_MAP.get(name, name.replace(" ", "_"))
+
+
 class _ProgressTracker:
     """Transforme les barres tqdm internes d'audio-separator en progression 0..1."""
 
@@ -82,9 +91,14 @@ class _ProgressTracker:
         self.done_passes = 0
         self.last_frac = 0.0
 
-    def start(self, cb, lo: float, hi: float, expected_passes: int) -> None:
+    label = ""
+
+    def start(self, cb, lo: float, hi: float, expected_passes: int, label: str = "") -> None:
+        import time as _time
+
         self.cb, self.lo, self.hi, self.expected = cb, lo, hi, max(1, expected_passes)
         self.done_passes, self.last_frac = 0, 0.0
+        self.label, self.t0, self.last_msg = label, _time.monotonic(), 0.0
 
     def stop(self) -> None:
         self.cb = None
@@ -103,7 +117,17 @@ class _ProgressTracker:
             self.done_passes += 1
         self.last_frac = frac
         overall = min(0.99, (self.done_passes + frac) / self.expected)
-        self.cb(self.lo + (self.hi - self.lo) * overall, "")
+        msg = ""
+        if self.label and overall > 0.02:
+            import time as _time
+
+            now = _time.monotonic()
+            if now - self.last_msg > 2:
+                self.last_msg = now
+                left = (now - self.t0) * (1 - overall) / overall
+                when = f"environ {int(left // 60) + 1} min" if left >= 60 else "moins d'une minute"
+                msg = f"{self.label} : {int(overall * 100)} % · reste {when}"
+        self.cb(self.lo + (self.hi - self.lo) * overall, msg)
 
 
 TRACKER = _ProgressTracker()
@@ -150,7 +174,7 @@ def _install_tqdm_hook() -> None:
 
 
 _MODEL_LABELS = {"model_bs_roformer": "BS-RoFormer", "mel_band_roformer": "Mel-RoFormer", "htdemucs": "Demucs",
-                 "MDX23C": "MDX23C", "HP-Wind": "bois", "karaoke": "chœurs"}
+                 "MDX23C": "MDX23C", "HP-Wind": "vents", "karaoke": "chœurs"}
 
 
 def _has_gpu() -> bool:
@@ -238,6 +262,11 @@ class SeparationEngine:
 
         check_cancel()
         out_dir.mkdir(parents=True, exist_ok=True)
+        if "(" in wav.name or ")" in wav.name:
+            # le nom du fichier d'entrée se retrouve dans celui des pistes : pas de parenthèses parasites
+            clean = out_dir / ("input" + wav.suffix)
+            shutil.copy2(wav, clean)
+            wav = clean
         if progress:
             TRACKER.start(progress, lo, hi, 1)
         try:
@@ -247,9 +276,9 @@ class SeparationEngine:
                 name = next((v for k, v in _MODEL_LABELS.items() if k.lower() in model.lower()), model)
                 progress(lo, f"Séparation avec le modèle {name} en cours…"
                          + ("" if _has_gpu() else " (sans carte graphique, compte plusieurs minutes)"))
-            if progress:   # les modèles Demucs font une passe par « shift » et par sous-modèle
-                n_models = 4 if model == MODEL_4S_FT else 1
-                TRACKER.start(progress, lo, hi, shifts * n_models if model.endswith(".yaml") else 1)
+                n_models = 4 if model == MODEL_4S_FT else 1   # Demucs : une passe par « shift » et sous-modèle
+                TRACKER.start(progress, lo, hi, shifts * n_models if model.endswith(".yaml") else 1,
+                              label=f"Séparation avec {name}")
             files = sep.separate(str(wav))
         finally:
             TRACKER.stop()
@@ -258,12 +287,9 @@ class SeparationEngine:
             p = Path(f)
             if not p.is_absolute():
                 p = out_dir / p
-            m = _STEM_RE.findall(p.stem)
-            if not m:
-                continue
-            name = m[0].strip().lower()
-            key = _NAME_MAP.get(name, name.replace(" ", "_"))
-            result[key] = p
+            key = stem_key(p.name)
+            if key:
+                result[key] = p
         if not result:
             raise RuntimeError(f"Le modèle {model} n'a produit aucune piste.")
         return result
@@ -331,7 +357,7 @@ class SeparationEngine:
             want_wood = (any(k in wood_keys for k in selected) if selected is not None
                          else max(scores["other"].get(k, 0) for k in wood_keys) >= 0.15)
             if want_wood and audio.active_ratio(stems["other"]) > min_active:
-                progress(0.8, "Extraction des instruments à vent (bois)…")
+                progress(0.8, "Extraction des instruments à vent (bois et cuivres)…")
                 try:
                     wav = audio.save(work / "other.wav", stems["other"])
                     res = self.run_model(MODEL_WOODWINDS, wav, work / "wood", progress=progress, lo=0.8, hi=0.9)
@@ -538,7 +564,16 @@ def verify_project(project: Project, stems: dict | None = None, auto_fix: bool =
             continue
         data = stems[k] if stems is not None and k in stems else project.load_stem(k)
         was_inst = st.inst
-        V.verify_stem(st, data, auto_fix=auto_fix)
+        chosen = manual and was_inst != "other" and k != "other"   # instrument coché par l'utilisateur
+        V.verify_stem(st, data, auto_fix=auto_fix, respect_choice=chosen)
+        if auto_fix and k == "woodwinds" and not st.check.startswith("renamed:"):
+            inst, name = V.winds_name(st.contains)
+            if manual and was_inst in I.WINDS and {I.family_name(x) for x in st.contains if x in I.WINDS} <= {
+                    I.family_name(was_inst)}:
+                st.instrument, st.name = was_inst, ""
+            elif inst:
+                st.instrument, st.name = inst, name
+            continue
         if auto_fix and (k == "other" or was_inst == "other" or st.key == "other"):
             if not st.contains:
                 st.instrument, st.name = "", ""
@@ -552,7 +587,40 @@ def verify_project(project: Project, stems: dict | None = None, auto_fix: bool =
                 st.name = ""
             else:
                 st.instrument, st.name = "", ""                # plusieurs instruments : « Autres »
+    if auto_fix:
+        _merge_same_instrument(project, stems)
     project.save()
+
+
+def _merge_same_instrument(project: Project, stems: dict | None) -> None:
+    """Deux pistes visibles du même instrument (ex. le modèle « piano » a pris le vibraphone, qui est aussi
+    dans « Autres ») : on les réunit en une seule piste."""
+    groups: dict[str, list[str]] = {}
+    for k, st in project.stems.items():
+        if st.hidden or st.name or st.inst == "other":
+            continue
+        groups.setdefault(st.inst, []).append(k)
+    for inst, keys in groups.items():
+        if len(keys) < 2 or not any(project.stems[k].check.startswith("renamed:") for k in keys):
+            continue
+        keep = max(keys, key=lambda k: (not project.stems[k].check.startswith("renamed:"),
+                                         project.stems[k].active_ratio))
+        total = stems[keep] if stems is not None and keep in stems else project.load_stem(keep)
+        for k in keys:
+            if k == keep:
+                continue
+            d = stems.pop(k) if stems is not None and k in stems else project.load_stem(k)
+            n = max(len(total), len(d))
+            total = _fit_length(total, n) + _fit_length(d, n)
+            old = project.stem_path(k)
+            project.stems.pop(k)
+            old.unlink(missing_ok=True)
+        audio.save(project.stem_path(keep), total)
+        if stems is not None:
+            stems[keep] = total
+        st = project.stems[keep]
+        st.active_ratio = round(audio.active_ratio(total), 3)
+        st.check = "merged"
 
 
 

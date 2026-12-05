@@ -25,6 +25,13 @@ Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Pytho
   bon instrument »** (renommage) ; la partition s'adapte à l'instrument (clé, transposition).
 - Menu ••• sur chaque piste : renommer, diviser, fusionner, séparer voix principale / chœurs, détailler la batterie.
 - **Tempo, mesure et tonalité** modifiables à la main sur la page Partitions.
+- **Vérification après séparation** : chaque piste repasse par la reconnaissance d'instruments. Une piste mal
+  nommée par le modèle est renommée (ex. « Guitare » qui contient des violoncelles), une piste qui ne contient
+  que des fuites est écartée, et « Autres » affiche ce qu'elle contient (et où on l'entend).
+- **Téléchargement des modèles fiable** : plusieurs connexions, reprise après coupure, progression en Mo avec
+  vitesse et temps restant ; bouton **Annuler** pour arrêter n'importe quel traitement.
+- **Supprimer** un projet ou tous les projets depuis l'accueil ; un morceau dont la séparation a été annulée
+  peut être relancé d'un clic.
 
 ![Pistes séparées](docs/pistes.png)
 

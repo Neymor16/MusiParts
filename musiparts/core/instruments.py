@@ -11,7 +11,8 @@ class Instrument:
     name: str
     color: str
     tags: tuple[str, ...] = ()        # classes AudioSet qui signalent sa présence
-    source: str = "residual"          # vocals/drums/bass/guitar/piano (HT-Demucs), woodwinds (modèle bois), residual
+    source: str = "residual"          # vocals/drums/bass/guitar/piano (HT-Demucs), woodwinds (modèle « vents » :
+                                      # bois et cuivres), residual
     program: int = 0                  # instrument General MIDI
     clef: str = "treble"              # treble, bass, alto, treble8vb, bass8vb, grand, percussion
     fmin: float = 30.0
@@ -36,7 +37,7 @@ CATALOG: dict[str, Instrument] = {i.key: i for i in [
     Instrument("piano", "Piano", "#4cc9f0", ("Piano", "Electric piano", "Keyboard (musical)"),
                "piano", 0, "grand", 27, 4200, False, 0, 60, 0.12),
     # cordes frottées
-    Instrument("violin", "Violon", "#e76f51", ("Violin, fiddle", "Bowed string instrument", "Pizzicato"),
+    Instrument("violin", "Violon", "#e76f51", ("Violin, fiddle", "Pizzicato"),
                "residual", 40, "treble", 190, 3500, True, 0, 76, 0.12),
     Instrument("viola", "Alto (violon alto)", "#d4a373", ("Bowed string instrument",), "residual", 41, "alto",
                130, 1300, True, 0, 64, 0.5),
@@ -53,10 +54,10 @@ CATALOG: dict[str, Instrument] = {i.key: i for i in [
     Instrument("woodwinds", "Bois", "#0077b6", ("Wind instrument, woodwind instrument", "Bagpipes", "Harmonica"),
                "woodwinds", 68, "treble", 100, 2500, True, 0, 70, 0.15),
     # cuivres
-    Instrument("trumpet", "Trompette (si♭)", "#ffd166", ("Trumpet",), "residual", 56, "treble", 160, 1100, True, 2, 70, 0.12),
-    Instrument("trombone", "Trombone", "#f6bd60", ("Trombone",), "residual", 57, "bass", 70, 600, True, 0, 52, 0.12),
-    Instrument("horn", "Cor (fa)", "#e9c46a", ("French horn",), "residual", 60, "treble", 80, 800, True, 7, 58, 0.12),
-    Instrument("brass", "Cuivres (ensemble)", "#ffc300", ("Brass instrument",), "residual", 61, "treble", 70, 1100, False,
+    Instrument("trumpet", "Trompette (si♭)", "#ffd166", ("Trumpet",), "woodwinds", 56, "treble", 160, 1100, True, 2, 70, 0.12),
+    Instrument("trombone", "Trombone", "#f6bd60", ("Trombone",), "woodwinds", 57, "bass", 70, 600, True, 0, 52, 0.12),
+    Instrument("horn", "Cor (fa)", "#e9c46a", ("French horn",), "woodwinds", 60, "treble", 80, 800, True, 7, 58, 0.12),
+    Instrument("brass", "Cuivres (ensemble)", "#ffc300", ("Brass instrument",), "woodwinds", 61, "treble", 70, 1100, False,
                0, 62, 0.12),
     # claviers et autres
     Instrument("organ", "Orgue", "#c77dff", ("Organ", "Electronic organ", "Hammond organ"), "residual", 19, "grand",
@@ -105,6 +106,9 @@ def family(key: str) -> set[str]:
     if key == "double_bass":
         out |= {"bass"}
     return out
+
+
+WINDS = FAMILIES["woodwinds"] | FAMILIES["brass"]   # ce que le modèle « vents » extrait
 
 
 def family_name(key: str) -> str:
