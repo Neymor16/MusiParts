@@ -1,0 +1,36 @@
+name: Essai de séparation
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Lien ou chemin du morceau"
+        required: true
+  push:
+    branches: [essai-separation]
+
+jobs:
+  essai:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fast, quality]
+    env:
+      SOURCE: ${{ github.event.inputs.source || 'https://www.youtube.com/watch?v=0X0sLw63KLU' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Dépendances
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+          pip install basic-pitch==0.4.0 --no-deps
+          pip install -U yt-dlp
+      - name: Séparation (${{ matrix.mode }})
+        run: PYTHONPATH=. python tools/essai_separation.py "$SOURCE" ${{ matrix.mode }}
