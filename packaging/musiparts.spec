@@ -15,6 +15,9 @@ hiddenimports = []
 
 for pkg in ("basic_pitch", "audio_separator", "librosa", "resampy", "imageio_ffmpeg", "verovio", "pretty_midi"):
     datas += collect_data_files(pkg)
+datas += [(str(ROOT / "musiparts" / "core" / "tagger" / f), "musiparts/core/tagger")
+          for f in ("class_labels_indices.csv", "LICENSE_EfficientAT.txt")]
+hiddenimports += collect_submodules("musiparts")
 datas += collect_data_files("music21", excludes=["corpus/**", "**/*.pdf"])
 binaries += collect_dynamic_libs("verovio")
 hiddenimports += collect_submodules("audio_separator")

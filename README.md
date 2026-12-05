@@ -12,6 +12,20 @@ Logiciel Windows et Linux qui :
 
 Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Python, modèles de calcul, ffmpeg).
 
+### Nouveautés de la version 1.1
+
+- **Reconnaissance des instruments** avant la séparation (violon, violoncelle, flûte, saxophone, trompette, orgue,
+  vibraphone… 25 instruments) : plus de piste « Voix » vide sur un morceau instrumental, et « Autres » est
+  renommée d'après ce qu'elle contient.
+- **Mode manuel** : tu coches les instruments présents (pré-cochés par la reconnaissance) ; ce qui n'est pas
+  coché va dans « Autres », et deux instruments coché(s) dans « Autres » sont séparés grave / aigu.
+- **Zones douteuses** surlignées en orange sur les pistes et les partitions, avec « Zone douteuse suivante »,
+  « ✓ C'est bon » et « ⚑ Corriger » (tes réponses ajustent la sensibilité).
+- Nouveaux signalements : **« Des pistes sont mélangées »** (division d'une piste en deux) et **« Ce n'est pas le
+  bon instrument »** (renommage) ; la partition s'adapte à l'instrument (clé, transposition).
+- Menu ••• sur chaque piste : renommer, diviser, fusionner, séparer voix principale / chœurs, détailler la batterie.
+- **Tempo, mesure et tonalité** modifiables à la main sur la page Partitions.
+
 ![Pistes séparées](docs/pistes.png)
 
 | Partitions | Corrections proposées |

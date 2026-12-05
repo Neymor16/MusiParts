@@ -198,3 +198,85 @@ def test_streams_redirected_when_missing(monkeypatch, tmp_path):
     for _ in tqdm.tqdm(range(3)):
         pass
     assert (tmp_path / "home" / "logs" / "musiparts.log").exists()
+
+
+# ---------------------------------------------------------------- V1.1
+
+def test_instrument_catalog_and_detection():
+    from musiparts.core import instruments as I
+
+    assert I.get("inconnu").key == "other"
+    for k, inst in I.CATALOG.items():
+        assert inst.key == k and inst.color.startswith("#") and inst.fmin < inst.fmax
+    labels = ["Violin, fiddle", "Singing", "Speech"]
+    probs = np.zeros((20, 3), dtype=np.float32)
+    probs[:, 0] = 0.6
+    scores = I.detect_scores(probs, labels)
+    assert I.present(scores, "violin")
+    assert not I.present(scores, "vocals")
+
+
+def test_split_by_register_sums_to_original():
+    from musiparts.core.split import auto_split_pitch, split_by_register
+
+    lo = melody((40, 40, 41, 43))
+    hi = melody((76, 77, 79, 81))
+    mix = lo + hi
+    notes = [(i, i + 0.9, p, 80) for i, p in enumerate((40, 40, 41, 43))] + \
+            [(i, i + 0.9, p, 80) for i, p in enumerate((76, 77, 79, 81))]
+    cut = auto_split_pitch(notes)
+    assert 43 < cut < 76
+    low, high, rest = split_by_register(mix, cut, notes)
+    assert np.allclose(low + high + rest, mix, atol=1e-4)
+    # chaque moitié récupère surtout son registre
+    assert np.abs(low - lo).mean() < np.abs(low - hi).mean()
+    assert np.abs(high - hi).mean() < np.abs(high - lo).mean()
+
+
+def test_separation_doubts_and_remove_zone():
+    from musiparts.core.doubts import remove_zone, separation_doubts
+
+    a = melody((60, 62, 64, 65, 67, 69, 71, 72))
+    b = np.zeros_like(a)
+    b[3 * SR:4 * SR] = a[3 * SR:4 * SR] * 0.9   # la même note fuit dans l'autre piste
+    zones = separation_doubts({"x": a, "y": b})
+    assert set(zones) == {"x", "y"}
+    for zs in zones.values():
+        for z in zs:
+            assert z[0] < z[1]
+    assert remove_zone([[1, 2], [5, 6]], 1.5, 3) == [[5, 6]]
+
+
+def test_rename_merge_unhide(tmp_path):
+    from musiparts.core.actions import merge_stems, rename_stem, unhide_stem
+    from musiparts.core.feedback import FeedbackLog
+
+    p = make_project(tmp_path, {"other": melody(), "vocals": melody()})
+    log = FeedbackLog(tmp_path / "fb.db")
+    rename_stem(p, "other", "violin", feedback=log)
+    assert p.stems["other"].inst == "violin" and p.stems["other"].label == "Violon"
+    assert log.get_pref("rename.other")["violin"] == 1
+    p.stems["vocals"].hidden = True
+    unhide_stem(p, "vocals", feedback=log)
+    assert not p.stems["vocals"].hidden
+    merge_stems(p, "vocals", "other", feedback=log)
+    assert "vocals" not in p.stems
+    assert np.allclose(p.load_stem("other"), melody() * 2, atol=1e-3)
+
+
+def test_score_transposition_and_settings(tmp_path):
+    import music21 as m21
+
+    from musiparts.core.transcriber import build_score, preset_for
+
+    notes = [(i * 0.5, i * 0.5 + 0.45, 60 + i, 80) for i in range(8)]
+    sc = build_score(notes, 120, 0, "clarinet", preset_for("clarinet").params, "T", time_sig="3/4", key_sharps=2)
+    part = sc.parts[0]
+    first = part.recurse().notes.first()
+    assert first.pitch.midi == 62                       # clarinette en si bémol : +2
+    assert part.recurse().getElementsByClass(m21.meter.TimeSignature).first().ratioString == "3/4"
+    assert part.recurse().getElementsByClass(m21.key.KeySignature).first().sharps == 4  # ré (concert) -> mi écrit
+    # voix grave -> clé de fa
+    low = [(i * 0.5, i * 0.5 + 0.45, 45 + i % 3, 80) for i in range(8)]
+    sc = build_score(low, 120, 0, "vocals", preset_for("vocals").params, "T")
+    assert isinstance(sc.parts[0].recurse().getElementsByClass(m21.clef.Clef).first(), m21.clef.BassClef)

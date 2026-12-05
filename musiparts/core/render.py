@@ -4,10 +4,33 @@ from __future__ import annotations
 from pathlib import Path
 
 
+import threading
+
+_LOCK = threading.Lock()
+
+
+def _resource_dir() -> str:
+    """Dossier des polices/ressources de Verovio, fixé explicitement (sinon le chemin
+    compilé dans la bibliothèque peut être utilisé et les polices sont introuvables)."""
+    import verovio
+    return str(Path(verovio.__file__).resolve().parent / "data")
+
+
 def musicxml_to_svgs(xml_path: Path, width: int = 2100, scale: int = 40) -> list[str]:
+    with _LOCK:
+        return _musicxml_to_svgs(xml_path, width, scale)
+
+
+def _musicxml_to_svgs(xml_path: Path, width: int, scale: int) -> list[str]:
     import verovio
 
-    tk = verovio.toolkit()
+    res = _resource_dir()
+    try:
+        verovio.setDefaultResourcePath(res)
+    except Exception:
+        pass
+    tk = verovio.toolkit(False)
+    tk.setResourcePath(res)
     tk.setOptions({
         "pageWidth": width,
         "pageHeight": 2970,

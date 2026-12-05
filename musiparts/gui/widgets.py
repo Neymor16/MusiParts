@@ -15,6 +15,14 @@ def fmt_time(t: float) -> str:
     return f"{int(t // 60)}:{t % 60:04.1f}"
 
 
+def rgba(color: str) -> QColor:
+    """« #RRGGBBAA » (format web). Qt lit 8 chiffres comme #AARRGGBB, d'où cette conversion."""
+    if len(color) == 9 and color.startswith("#"):
+        r, g, b, a = (int(color[i:i + 2], 16) for i in (1, 3, 5, 7))
+        return QColor(r, g, b, a)
+    return QColor(color)
+
+
 def card(parent=None) -> QFrame:
     f = QFrame(parent)
     f.setObjectName("Card")
@@ -111,7 +119,7 @@ class Waveform(QWidget):
         mid = h / 2
         p.fillRect(self.rect(), QColor(theme.SURFACE_2))
         for a, b, col in self.marks:
-            p.fillRect(QRectF(self._t_to_x(a), 0, max(2, self._t_to_x(b) - self._t_to_x(a)), h), QColor(col))
+            p.fillRect(QRectF(self._t_to_x(a), 0, max(2, self._t_to_x(b) - self._t_to_x(a)), h), rgba(col))
         if len(self.peaks):
             idx = np.linspace(0, len(self.peaks), w + 1).astype(int)
             col = QColor(self.color)
@@ -151,6 +159,8 @@ class PianoRoll(QWidget):
         super().__init__(parent)
         self.notes: list[tuple] = []
         self.ghost: list[tuple] = []          # notes proposées (aperçu d'une correction)
+        self.doubtful: set[int] = set()        # indices des notes incertaines
+        self.zones: list = []                  # zones douteuses [début, fin, score]
         self.duration = 1.0
         self.playhead = 0.0
         self.sel: tuple[float, float] | None = None
@@ -168,6 +178,8 @@ class PianoRoll(QWidget):
         self.drums = drums
         self.selected_note = None
         self.ghost = []
+        self.doubtful = set()
+        self.zones = []
         self.update()
 
     def _range(self) -> tuple[int, int]:
@@ -239,6 +251,7 @@ class PianoRoll(QWidget):
         if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             del self.notes[i]
             self.selected_note = None
+            self.doubtful = {j - (j > i) for j in self.doubtful if j != i}
             self.notesEdited.emit("delete", {"note": list(n)})
         elif e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not self.drums:
             step = 12 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
@@ -270,6 +283,13 @@ class PianoRoll(QWidget):
                 p.setPen(QColor(theme.TEXT_DIM))
                 p.drawText(QRectF(0, y, left - 4, row), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                            f"{names[0]}{pitch // 12 - 1}")
+        for z in self.zones:
+            x0 = left + z[0] / self.duration * w
+            x1 = left + z[1] / self.duration * w
+            p.fillRect(QRectF(x0, 0, x1 - x0, 6), QColor(theme.WARNING))
+            c = QColor(theme.WARNING)
+            c.setAlpha(28)
+            p.fillRect(QRectF(x0, 6, x1 - x0, self.height() - 6), c)
         if self.sel:
             x0 = left + self.sel[0] / self.duration * w
             x1 = left + self.sel[1] / self.duration * w
@@ -283,7 +303,12 @@ class PianoRoll(QWidget):
             r = self._note_rect(n, geom)
             col = QColor(self.color)
             col.setAlpha(110 + int(n[3] / 127 * 145))
-            p.setPen(QPen(QColor("white"), 1.5) if i == self.selected_note else Qt.PenStyle.NoPen)
+            if i == self.selected_note:
+                p.setPen(QPen(QColor("white"), 1.5))
+            elif i in self.doubtful:
+                p.setPen(QPen(QColor(theme.WARNING), 1.5))
+            else:
+                p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
             p.drawRoundedRect(r, 2, 2)
         for n in self.ghost:

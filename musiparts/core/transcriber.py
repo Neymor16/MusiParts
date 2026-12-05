@@ -483,8 +483,17 @@ def build_score(notes: list[Note], tempo: float, offset: float, inst: str, param
     elif drum:
         parts = [make_part(q, m21.clef.PercussionClef(), name)]
     else:
+        clef = preset.clef
+        if clef == "treble" and q and not preset.transpose:
+            # Clé adaptée à la tessiture réelle (ex. voix d'homme, « Autres » grave)
+            pitches = sorted(p for _, _, p, _ in q)
+            med = pitches[len(pitches) // 2]
+            if med < 55:
+                clef = "bass"
+            elif med < 62 and inst in ("vocals", "guitar", "other"):
+                clef = "treble8vb"
         clef_obj = {"bass": m21.clef.BassClef(), "treble8vb": m21.clef.Treble8vbClef(), "alto": m21.clef.AltoClef(),
-                    "bass8vb": m21.clef.Bass8vbClef()}.get(preset.clef, m21.clef.TrebleClef())
+                    "bass8vb": m21.clef.Bass8vbClef()}.get(clef, m21.clef.TrebleClef())
         parts = [make_part(q, clef_obj, name)]
     for i, part in enumerate(parts):
         if i == 0:

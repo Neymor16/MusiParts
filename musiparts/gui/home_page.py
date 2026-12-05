@@ -8,13 +8,13 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
-from musiparts.core.project import Project, list_projects, stem_label
+from musiparts.core.project import Project, list_projects
 from musiparts.core.separator import MODES
 from musiparts.gui.widgets import DropZone, card, label
 
 
 class HomePage(QWidget):
-    startRequested = Signal(str, str)        # source, mode
+    startRequested = Signal(str, str, bool)  # source, mode, manuel
     openRequested = Signal(object)           # Project
 
     def __init__(self, projects_root, parent=None):
@@ -59,6 +59,10 @@ class HomePage(QWidget):
             if key == "fast":
                 b.setChecked(True)
         root.addLayout(modes)
+        from PySide6.QtWidgets import QCheckBox
+
+        self.manual = QCheckBox("Je choisis moi-même les instruments présents (mode manuel, pré-rempli par la reconnaissance)")
+        root.addWidget(self.manual)
 
         go = QHBoxLayout()
         go.addStretch(1)
@@ -90,7 +94,7 @@ class HomePage(QWidget):
     def refresh(self) -> None:
         self.recent.clear()
         for p in list_projects(self.projects_root)[:30]:
-            stems = ", ".join(stem_label(k) for k in p.stems) or "pas encore séparé"
+            stems = ", ".join(p.stems[k].label for k in p.visible()) or "pas encore séparé"
             date = time.strftime("%d/%m/%Y %H:%M", time.localtime(p.created))
             it = QListWidgetItem(f"{p.title}\n{date} · {stems}")
             it.setData(Qt.ItemDataRole.UserRole, str(p.folder))
@@ -117,11 +121,11 @@ class HomePage(QWidget):
             self._start_file(path)
 
     def _start_file(self, path: str) -> None:
-        self.startRequested.emit(path, self.mode())
+        self.startRequested.emit(path, self.mode(), self.manual.isChecked())
 
     def _start_url(self) -> None:
         text = self.url.text().strip()
         if text:
-            self.startRequested.emit(text, self.mode())
+            self.startRequested.emit(text, self.mode(), self.manual.isChecked())
         else:
             self._browse()
