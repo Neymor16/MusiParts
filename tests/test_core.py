@@ -198,3 +198,178 @@ def test_streams_redirected_when_missing(monkeypatch, tmp_path):
     for _ in tqdm.tqdm(range(3)):
         pass
     assert (tmp_path / "home" / "logs" / "musiparts.log").exists()
+
+
+# ---------------------------------------------------------------- V1.1
+
+def test_instrument_catalog_and_detection():
+    from musiparts.core import instruments as I
+
+    assert I.get("inconnu").key == "other"
+    for k, inst in I.CATALOG.items():
+        assert inst.key == k and inst.color.startswith("#") and inst.fmin < inst.fmax
+    labels = ["Violin, fiddle", "Singing", "Speech"]
+    probs = np.zeros((20, 3), dtype=np.float32)
+    probs[:, 0] = 0.6
+    scores = I.detect_scores(probs, labels)
+    assert I.present(scores, "violin")
+    assert not I.present(scores, "vocals")
+
+
+def test_split_by_register_sums_to_original():
+    from musiparts.core.split import auto_split_pitch, split_by_register
+
+    lo = melody((40, 40, 41, 43))
+    hi = melody((76, 77, 79, 81))
+    mix = lo + hi
+    notes = [(i, i + 0.9, p, 80) for i, p in enumerate((40, 40, 41, 43))] + \
+            [(i, i + 0.9, p, 80) for i, p in enumerate((76, 77, 79, 81))]
+    cut = auto_split_pitch(notes)
+    assert 43 < cut < 76
+    low, high, rest = split_by_register(mix, cut, notes)
+    assert np.allclose(low + high + rest, mix, atol=1e-4)
+    # chaque moitié récupère surtout son registre
+    assert np.abs(low - lo).mean() < np.abs(low - hi).mean()
+    assert np.abs(high - hi).mean() < np.abs(high - lo).mean()
+
+
+def test_separation_doubts_and_remove_zone():
+    from musiparts.core.doubts import remove_zone, separation_doubts
+
+    a = melody((60, 62, 64, 65, 67, 69, 71, 72))
+    b = np.zeros_like(a)
+    b[3 * SR:4 * SR] = a[3 * SR:4 * SR] * 0.9   # la même note fuit dans l'autre piste
+    zones = separation_doubts({"x": a, "y": b})
+    assert set(zones) == {"x", "y"}
+    for zs in zones.values():
+        for z in zs:
+            assert z[0] < z[1]
+    assert remove_zone([[1, 2], [5, 6]], 1.5, 3) == [[5, 6]]
+
+
+def test_rename_merge_unhide(tmp_path):
+    from musiparts.core.actions import merge_stems, rename_stem, unhide_stem
+    from musiparts.core.feedback import FeedbackLog
+
+    p = make_project(tmp_path, {"other": melody(), "vocals": melody()})
+    log = FeedbackLog(tmp_path / "fb.db")
+    rename_stem(p, "other", "violin", feedback=log)
+    assert p.stems["other"].inst == "violin" and p.stems["other"].label == "Violon"
+    assert log.get_pref("rename.other")["violin"] == 1
+    p.stems["vocals"].hidden = True
+    unhide_stem(p, "vocals", feedback=log)
+    assert not p.stems["vocals"].hidden
+    merge_stems(p, "vocals", "other", feedback=log)
+    assert "vocals" not in p.stems
+    assert np.allclose(p.load_stem("other"), melody() * 2, atol=1e-3)
+
+
+def test_score_transposition_and_settings(tmp_path):
+    import music21 as m21
+
+    from musiparts.core.transcriber import build_score, preset_for
+
+    notes = [(i * 0.5, i * 0.5 + 0.45, 60 + i, 80) for i in range(8)]
+    sc = build_score(notes, 120, 0, "clarinet", preset_for("clarinet").params, "T", time_sig="3/4", key_sharps=2)
+    part = sc.parts[0]
+    first = part.recurse().notes.first()
+    assert first.pitch.midi == 62                       # clarinette en si bémol : +2
+    assert part.recurse().getElementsByClass(m21.meter.TimeSignature).first().ratioString == "3/4"
+    assert part.recurse().getElementsByClass(m21.key.KeySignature).first().sharps == 4  # ré (concert) -> mi écrit
+    # voix grave -> clé de fa
+    low = [(i * 0.5, i * 0.5 + 0.45, 45 + i % 3, 80) for i in range(8)]
+    sc = build_score(low, 120, 0, "vocals", preset_for("vocals").params, "T")
+    assert isinstance(sc.parts[0].recurse().getElementsByClass(m21.clef.Clef).first(), m21.clef.BassClef)
+
+
+def test_verification_judge():
+    from musiparts.core import verify as V
+
+    # piste « Guitare » qui contient en fait des violoncelles -> renommée
+    sc = {"cello": 0.33, "violin": 0.28, "guitar": 0.07, "bass": 0.22}
+    check, new = V.judge("guitar", "guitar", sc, -30, False)
+    assert check == "renamed:Guitare" and new == "cello"
+    # piste « Piano » qui est un célesta
+    check, new = V.judge("piano", "piano", {"mallets": 0.22, "piano": 0.09}, -30, False)
+    assert new == "mallets"
+    # vraie guitare
+    assert V.judge("guitar", "guitar", {"guitar": 0.4, "violin": 0.05}, -25, False) == ("ok", None)
+    # piste quasi vide : fuites
+    assert V.judge("drums", "drums", {"drums": 0.005, "guitar": 0.03}, -40, False)[0] == "hidden_leak"
+    # « Autres » : jamais renommée par judge, son nom vient de son contenu
+    assert V.judge("other", "other", {"violin": 0.4}, -20, True) == ("ok", None)
+    assert V.other_name(["violin"])[0] == "violin"
+    assert V.other_name(["violin", "flute", "guitar"])[0] == ""
+    assert V.other_name(["violin", "cello"])[0] == "violin"       # même famille (cordes)
+
+
+def test_verify_stem_fills_contains(tmp_path):
+    from musiparts.core import verify as V
+    from musiparts.core.project import Stem
+
+    st = Stem("other", "stems/other.flac")
+    starts = np.array([0.0, 2.5, 5.0])
+    pw = {"violin": np.array([0.5, 0.5, 0.0]), "flute": np.array([0.0, 0.3, 0.4])}
+    V.verify_stem(st, melody(), tag=lambda d: ({"violin": 0.5, "flute": 0.4}, starts, pw))
+    assert st.contains == ["violin", "flute"]
+    assert st.presence["violin"] == [[0.0, 5.0]]
+    assert "violon" in V.describe(st) and "flûte" in V.describe(st)
+
+
+def test_stem_key_uses_last_parenthesis():
+    from musiparts.core.separator import stem_key
+
+    assert stem_key("mix_(Instrumental)_model_bs_roformer_ep_317_sdr_12_(Drums)_htdemucs_6s.flac") == "drums"
+    assert stem_key("mix_(Vocals)_model_bs_roformer_ep_317_sdr_12.wav") == "vocals"
+    assert stem_key("x_(No Woodwinds)_17_HP-Wind_Inst-UVR.wav") == "no_woodwinds"
+    assert stem_key("sans_parentheses.wav") is None
+
+
+def test_winds_naming():
+    from musiparts.core import verify as V
+
+    assert V.winds_name(["clarinet", "trombone", "trumpet"]) == ("woodwinds", "Vents (bois et cuivres)")
+    assert V.winds_name(["flute"]) == ("flute", "")
+    assert V.winds_name(["trumpet", "brass"])[0] == "trumpet"
+    # une piste « vents » qui contient des cuivres n'est pas « fausse »
+    assert V.judge("woodwinds", "clarinet", {"clarinet": 0.39, "brass": 0.34, "trombone": 0.2}, -25, False)[0] == "ok"
+
+
+def test_manual_choice_is_respected():
+    from musiparts.core import verify as V
+    from musiparts.core.project import Stem
+
+    st = Stem("violin", "stems/violin.flac", instrument="violin")
+    tag = lambda d: ({"flute": 0.4, "violin": 0.01}, np.array([0.0]), {"flute": np.array([0.4])})
+    V.verify_stem(st, melody(), tag=tag, respect_choice=True)
+    assert st.inst == "violin" and st.check == "mismatch:flute"
+    assert "flûte" in V.describe(st)
+    st2 = Stem("guitar", "stems/guitar.flac")
+    V.verify_stem(st2, melody(), tag=tag)
+    assert st2.inst == "flute" and st2.check == "renamed:Guitare"
+
+
+def test_autofix_sharpen_reduces_bleed_and_keeps_sum():
+    from musiparts.core.autofix import sharpen
+
+    t = np.arange(SR * 2) / SR
+    a = 0.4 * np.sin(2 * np.pi * 440 * t)
+    b = 0.4 * np.sin(2 * np.pi * 1250 * t)
+    st = lambda x: np.stack([x, x], 1).astype(np.float32)
+    seg = {"x": st(a + 0.3 * b), "y": st(0.7 * b)}      # x « bave » : il contient 30 % de y
+    out = sharpen(seg)
+    assert np.allclose(out["x"] + out["y"], seg["x"] + seg["y"], atol=1e-4)
+    leak_before = np.abs(np.fft.rfft(seg["x"][:, 0]))[2500]
+    leak_after = np.abs(np.fft.rfft(out["x"][:, 0]))[2500]
+    assert leak_after < 0.2 * leak_before
+
+
+def test_presence_ratio_and_register_pair():
+    from musiparts.core.separator import _register_pair, presence_ratio
+
+    mix = melody()
+    assert presence_ratio(mix, mix) > 0.5
+    assert presence_ratio(mix * 0.001, mix) == 0.0          # simple fuite, 60 dB sous le mélange
+    assert _register_pair(["violin", "cello"]) == ("cello", "violin")
+    assert _register_pair(["violin", "viola"]) is None or _register_pair(["violin", "viola"])[1] == "violin"
+    assert _register_pair(["violin"]) is None

@@ -35,13 +35,24 @@ CREATE TABLE IF NOT EXISTS manual_edits (
     ts REAL, project TEXT, stem TEXT, instrument TEXT, action TEXT, detail TEXT
 );
 CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL, project TEXT, kind TEXT, stem TEXT, start REAL, end REAL, score REAL, verdict TEXT
+);
+CREATE TABLE IF NOT EXISTS renames (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL, project TEXT, stem TEXT, old_instrument TEXT, new_instrument TEXT, new_name TEXT,
+    old_name TEXT, detected TEXT
+);
 """
 
 SEPARATION_ERRORS = {
     "leak": "Une autre piste s'entend dedans (fuite)",
-    "wrong_instrument": "Ce passage appartient à un autre instrument",
+    "wrong_instrument": "Ce passage appartient à une autre piste",
     "missing": "Il manque du son / trop faible",
     "artifacts": "Son métallique, grésillements, artefacts",
+    "mixed": "Des instruments sont mélangés dans cette piste (diviser)",
+    "rename": "Ce n'est pas le bon instrument (renommer)",
 }
 
 TRANSCRIPTION_ERRORS = {
@@ -130,6 +141,35 @@ class FeedbackLog:
                           (time.time(), project, stem, instrument, action, json.dumps(detail)))
         self.conn.commit()
 
+    # ------------------------------------------------------------------ vérifications et renommages
+    def add_review(self, project: str, kind: str, stem: str, start: float, end: float, score: float,
+                   verdict: str) -> None:
+        """Une zone douteuse a été vérifiée : « ok » (c'était juste) ou « corrected »."""
+        self.conn.execute("INSERT INTO reviews (ts, project, kind, stem, start, end, score, verdict) "
+                          "VALUES (?,?,?,?,?,?,?,?)", (time.time(), project, kind, stem, start, end, score, verdict))
+        self.conn.commit()
+        # Apprentissage du seuil : beaucoup de « c'était juste » => on signale moins ; des corrections => plus.
+        from musiparts.core import doubts
+
+        key = f"doubt.{kind}.threshold"
+        default = doubts.DEFAULT_SEP_THRESHOLD if kind == "separation" else doubts.DEFAULT_TR_THRESHOLD
+        cur = float(self.get_pref(key, default))
+        target = max(cur, score + 0.02) if verdict == "ok" else min(cur, score - 0.02)
+        self.set_pref(key, round(min(0.9, max(0.15, 0.9 * cur + 0.1 * target)), 4))
+
+    def doubt_threshold(self, kind: str) -> float:
+        from musiparts.core import doubts
+
+        default = doubts.DEFAULT_SEP_THRESHOLD if kind == "separation" else doubts.DEFAULT_TR_THRESHOLD
+        return float(self.get_pref(f"doubt.{kind}.threshold", default))
+
+    def add_rename(self, project: str, stem: str, old_inst: str, new_inst: str, new_name: str, old_name: str,
+                   detected: dict) -> None:
+        self.conn.execute("INSERT INTO renames (ts, project, stem, old_instrument, new_instrument, new_name, old_name,"
+                          " detected) VALUES (?,?,?,?,?,?,?,?)",
+                          (time.time(), project, stem, old_inst, new_inst, new_name, old_name, json.dumps(detected)))
+        self.conn.commit()
+
     # ------------------------------------------------------------------ préférences apprises
     def get_pref(self, key: str, default: Any = None) -> Any:
         row = self.conn.execute("SELECT value FROM preferences WHERE key=?", (key,)).fetchone()
@@ -149,7 +189,7 @@ class FeedbackLog:
 
     # ------------------------------------------------------------------ lecture / export
     def rows(self, table: str, limit: int = 500) -> list[dict]:
-        assert table in ("separation_flags", "transcription_flags", "manual_edits", "preferences")
+        assert table in ("separation_flags", "transcription_flags", "manual_edits", "preferences", "reviews", "renames")
         order = "" if table == "preferences" else " ORDER BY id DESC"
         return [dict(r) for r in self.conn.execute(f"SELECT * FROM {table}{order} LIMIT ?", (limit,))]
 
@@ -163,12 +203,14 @@ class FeedbackLog:
             "tr_total": one("SELECT COUNT(*) FROM transcription_flags"),
             "tr_fixed": one("SELECT COUNT(*) FROM transcription_flags WHERE accepted=1"),
             "edits": one("SELECT COUNT(*) FROM manual_edits"),
+            "reviews": one("SELECT COUNT(*) FROM reviews"),
+            "renames": one("SELECT COUNT(*) FROM renames"),
         }
 
     def export(self, dest_zip: Path, include_clips: bool = True) -> Path:
         """Exporte tout le journal (JSON + extraits audio) dans un .zip à envoyer pour analyse."""
         dump = {t: self.rows(t, limit=100000) for t in
-                ("separation_flags", "transcription_flags", "manual_edits", "preferences")}
+                ("separation_flags", "transcription_flags", "manual_edits", "preferences", "reviews", "renames")}
         from musiparts import __version__
 
         dump["app_version"] = __version__
