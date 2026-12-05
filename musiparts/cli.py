@@ -26,6 +26,8 @@ def main(argv: list[str]) -> int:
     s.add_argument("--mode", choices=["fast", "quality"], default="fast")
     s.add_argument("--dossier", type=Path, help="dossier des projets")
     s.add_argument("--transcrire", action="store_true", help="transcrire aussi chaque piste")
+    s.add_argument("--instruments", help="mode manuel : instruments présents, séparés par des virgules "
+                                         "(ex. vocals,drums,bass,violin,cello)")
 
     t = sub.add_parser("transcrire", help="transcrire les pistes d'un projet")
     t.add_argument("projet", type=Path)
@@ -53,10 +55,14 @@ def main(argv: list[str]) -> int:
         res = import_source(a.source, proj.source_wav, _progress)
         proj.title, proj.source = res.title, res.source
         proj.save()
-        SeparationEngine().separate(proj, a.mode, _progress)
+        from musiparts.core.feedback import FeedbackLog
+
+        selected = [x.strip() for x in a.instruments.split(",")] if a.instruments else None
+        SeparationEngine().separate(proj, a.mode, _progress, selected=selected, feedback=FeedbackLog())
         print(f"Projet : {proj.folder}")
         for st in proj.stems.values():
-            print(f"  - {st.label:10s} {proj.folder / st.file}")
+            flag = " (écartée : probablement vide)" if st.hidden else ""
+            print(f"  - {st.label:22s} {proj.folder / st.file}{flag}")
         if a.transcrire:
             _transcribe_all(proj, None, pdf=False)
         return 0
@@ -84,8 +90,8 @@ def _transcribe_all(proj, keys, pdf: bool) -> None:
     from musiparts.core.transcriber import export_score, learned_params, transcribe
 
     log = FeedbackLog()
-    for key in keys or list(proj.stems):
-        tr = transcribe(proj, key, learned_params(key, log), _progress)
+    for key in keys or proj.visible():
+        tr = transcribe(proj, key, learned_params(proj.stems[key].inst, log), _progress, log)
         files = export_score(proj, tr)
         if pdf:
             from musiparts.core.render import musicxml_to_svgs, svgs_to_pdf
@@ -105,6 +111,7 @@ def selftest() -> int:
         ("basic-pitch", lambda: str(__import__("basic_pitch").ICASSP_2022_MODEL_PATH)),
         ("music21", lambda: __import__("music21").VERSION_STR),
         ("verovio", lambda: __import__("verovio").toolkit().getVersion()),
+        ("tagger", lambda: __import__("musiparts.core.tagger", fromlist=["x"]).labels()[0]),
         ("Qt", lambda: __import__("PySide6").__version__),
     ]
     for name, fn in checks:
