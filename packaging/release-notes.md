@@ -1,24 +1,22 @@
-## MusiParts 1.0 : première version publique
-
-Sépare chaque instrument d'un morceau (lien YouTube, Spotify, SoundCloud… ou fichier) et écrit la partition de chacun. Rien à installer à part MusiParts.
+## MusiParts 1.1
 
 ### Télécharger (Windows)
-- **MusiParts-1.0.0-Windows-portable.zip** : sans installation. Décompressez le dossier, puis lancez `MusiParts.exe`.
-- **MusiParts-1.0.0-Windows-Setup.exe** : installeur. Pas besoin de droits administrateur.
+- **MusiParts-1.1.0-Windows-portable.zip** : sans installation. Décompressez le dossier, puis lancez `MusiParts.exe`.
+- **MusiParts-1.1.0-Windows-Setup.exe** : installeur.
 
-Linux : `MusiParts-1.0.0-Linux-x86_64.tar.gz`, puis lancez `./install-linux.sh`.
-
-Au premier lancement d'une séparation, le modèle de calcul est téléchargé une seule fois : environ 55 Mo en mode Rapide, environ 700 Mo en Haute qualité.
+Linux : `MusiParts-1.1.0-Linux-x86_64.tar.gz`, puis lancez `./install-linux.sh`.
 
 ### Nouveautés
-- Chaque instrument entendu en plus dans une piste reçoit sa propre piste, et son son est retiré de la piste d'origine.
-- Les partitions sont plus justes. Les notes tenues passent par une double vérification. Les temps et les premiers temps sont détectés, le tempo variable est suivi et la mesure est reconnue.
-- Case **Nettoyage automatique** : la partition est comparée à l'enregistrement pour corriger les erreurs principales.
-- Une **ligne rouge** suit la lecture sur la partition.
-- MusiParts **apprend de vos corrections**. Chaque correction est d'abord vérifiée contre l'enregistrement. Vous pouvez aussi la partager volontairement pour améliorer les modèles de la prochaine version.
-- Nouvel onglet **Paramètres** : dossier d'enregistrement, carte graphique ou processeur, puissance utilisée.
+- **Nouveau Nettoyeur** :
+  - Pour nettoyer un passage, maintenez le clic sur la partition et glissez pour le sélectionner, puis cliquez sur **🧹 Nettoyer la zone**.
+  - Sans sélection, le Nettoyeur nettoie toute la partition, après une confirmation.
+  - Il retire les notes parasites, ajoute les notes oubliées, corrige les octaves et la tonalité, et supprime les petits silences inutiles.
+  - La flèche **↶** revient en arrière.
+- **Très haute qualité** : un nouveau mode de séparation qui combine deux modèles. Il est plus précis, mais prend environ deux fois plus de temps.
+- **Corrections de pistes réparées** : elles fonctionnent maintenant aussi sur les pistes renommées ou ajoutées (Flûte, Violoncelle…).
+- Partitions passe avant Pistes dans le menu, et un morceau s'ouvre directement sur ses partitions.
 
-### Aidez à améliorer MusiParts
-Un problème ? Allez dans **Paramètres → Signaler un problème** dans le logiciel, ou ouvrez une [issue](https://github.com/Neymor16/MusiParts/issues/new/choose). Pour une partition ou une piste ratée, indiquez le lien du morceau et le passage (minute:seconde).
+### Un problème ?
+Allez dans **Paramètres → Signaler un problème** dans le logiciel, ou ouvrez une [issue](https://github.com/Neymor16/MusiParts/issues/new/choose).
 
-MusiParts est gratuit. Pour le soutenir : [☕ Buy Me a Coffee](https://buymeacoffee.com/neymor)
+Pour soutenir le projet : [☕ Buy Me a Coffee](https://buymeacoffee.com/neymor)

@@ -58,9 +58,10 @@ class MainWindow(QMainWindow):
         sl.addSpacing(22)
         self.nav = QButtonGroup(self)
         self.nav_btns = {}
-        for i, (key, txt) in enumerate((("home", "⌂   Importer"), ("tracks", "≋   Pistes"),
-                                        ("scores", "♪   Partitions"), ("journal", "◷   Journal"),
-                                        ("settings", "⚙   Paramètres"))):
+        # ordre affiché : Partitions avant Pistes (les numéros des pages ne changent pas)
+        for i, key, txt in ((0, "home", "⌂   Importer"), (2, "scores", "♪   Partitions"),
+                            (1, "tracks", "≋   Pistes"), (3, "journal", "◷   Journal"),
+                            (4, "settings", "⚙   Paramètres")):
             b = QPushButton(txt)
             b.setObjectName("Nav")
             b.setCheckable(True)
@@ -278,7 +279,7 @@ class MainWindow(QMainWindow):
     def request_import(self, source: str, mode: str, manual: bool = False, existing: Project | None = None) -> None:
         """Haute qualité : on demande d'abord le choix des instruments et le nombre de pistes."""
         target = 0
-        if mode == "quality":
+        if mode in ("quality", "max"):
             from musiparts.gui.dialogs import QualityOptionsDialog
 
             dlg = QualityOptionsDialog(0, bool(self.log.get_pref("last_manual", False)), self)
@@ -338,7 +339,7 @@ class MainWindow(QMainWindow):
 
         self.run_task("Import et reconnaissance des instruments…", import_job, picked, on_fail=failed)
 
-    def open_project(self, project: Project, page: int = 1) -> None:
+    def open_project(self, project: Project, page: int = 2) -> None:
         self.project = project
         if getattr(project, "quality_note", ""):
             from PySide6.QtCore import QTimer

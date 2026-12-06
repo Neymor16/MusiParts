@@ -12,6 +12,21 @@ Logiciel Windows et Linux qui :
 
 Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Python, modèles de calcul, ffmpeg).
 
+### Version 1.1
+
+- **Nouveau Nettoyeur** : maintenez le clic sur la partition et glissez pour sélectionner un passage, puis
+  cliquez sur « 🧹 Nettoyer la zone ». Sans sélection, le Nettoyeur propose de mettre au propre toute la
+  partition (avec un message de confirmation). Il compare la partition à l'enregistrement : notes parasites,
+  notes oubliées, octaves, tonalité, et petits silences inutiles qui rendaient la partition illisible.
+  La flèche **↶** revient en arrière.
+- **Très haute qualité** : troisième mode de séparation, deux modèles (BS-RoFormer et HT-Demucs) combinés.
+  Environ deux fois plus long que la Haute qualité.
+- **Corrections de pistes réparées** pour les pistes renommées ou créées en plus (Flûte, Violoncelle,
+  pistes divisées) : « Recalcul avec un autre modèle » et « Recalcul plus précis » ne donnaient aucune
+  proposition sur ces pistes.
+- Menu : **Partitions** passe avant **Pistes**, et un morceau s'ouvre directement sur ses partitions.
+- La partition n'est plus nettoyée automatiquement à la transcription : c'est vous qui choisissez, avec le Nettoyeur.
+
 ### Version 1.0 : la première version publique
 
 Les versions 1.1 à 1.3 étaient des préversions de test. La 1.0 rassemble tout et ajoute :

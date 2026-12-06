@@ -106,7 +106,7 @@ def extract_extras(engine, project, stems: dict, mix: np.ndarray, work: Path, mo
         part = None
         try:
             if src in I.MODEL_SOURCES or src == "woodwinds":
-                model = MODEL_WOODWINDS if src == "woodwinds" else (MODEL_SW if mode == "quality" else MODEL_6S)
+                model = MODEL_WOODWINDS if src == "woodwinds" else (MODEL_SW if mode in ("quality", "max") else MODEL_6S)
                 wav = audio.save(work / f"x_{k}.wav", data)
                 res = engine.run_model(model, wav, work / f"x_{k}_{x}")
                 want = "woodwinds" if src == "woodwinds" else src

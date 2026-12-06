@@ -36,6 +36,7 @@ MIN_PRESENCE = 0.10   # une piste jouée moins de 10 % du morceau rejoint « Aut
 MODES = {
     "fast": ("Rapide", "Résultat en quelques minutes"),
     "quality": ("Haute qualité", "Pistes plus nettes, calcul plus long"),
+    "max": ("Très haute qualité", "Deux modèles combinés, le plus précis (≈ 2× plus long)"),
 }
 
 STRATEGIES = {
@@ -442,10 +443,11 @@ class SeparationEngine:
             models: dict[str, str] = {}
             inst_of: dict[str, str] = {}
             src = project.source_wav
-            main = MODEL_SW if mode == "quality" else MODEL_6S
-            label = "BS-RoFormer 6 pistes" if mode == "quality" else "HT-Demucs 6 pistes"
+            main = MODEL_SW if mode in ("quality", "max") else MODEL_6S
+            label = "BS-RoFormer 6 pistes" if main == MODEL_SW else "HT-Demucs 6 pistes"
+            mid = 0.40 if mode == "max" else 0.62
             progress(0.03, f"Séparation ({label})… le premier lancement télécharge le modèle")
-            six = self.run_model(main, src, work / "six", progress=progress, lo=0.03, hi=0.62)
+            six = self.run_model(main, src, work / "six", progress=progress, lo=0.03, hi=mid)
             for k, p in six.items():
                 stems[k] = audio.load(p)
                 models[k] = main
@@ -453,6 +455,16 @@ class SeparationEngine:
             n = len(mix)
             for k in list(stems):
                 stems[k] = _fit_length(stems[k], n)
+            if mode == "max":
+                # Très haute qualité : un second modèle d'une autre famille, puis moyenne pondérée des deux
+                # (les erreurs des deux modèles ne sont pas les mêmes : la moyenne en efface une partie)
+                check_cancel()
+                progress(mid, "Très haute qualité : second modèle (HT-Demucs, 4 passes)…")
+                try:
+                    alt = self.run_model(MODEL_6S, src, work / "alt", shifts=4, progress=progress, lo=mid, hi=0.62)
+                    stems = ensemble_stems(stems, {k: _fit_length(audio.load(p), n) for k, p in alt.items()})
+                except Exception as exc:  # noqa: BLE001  le second modèle est un plus
+                    log.warning("Second modèle impossible : %s", exc)
             stems.setdefault("other", np.zeros((n, 2), dtype=np.float32))
             sel = set(selected or [])
 
@@ -737,7 +749,14 @@ class SeparationEngine:
             seg = self._run_on_region(model, mix, s, e, shifts)
             new = seg.get(stem)
             if new is None:
-                return None
+                # piste sans sortie de modèle à son nom (Flûte, Violoncelle, piste divisée…) : on reprend la
+                # sortie d'où elle vient et on y applique la part de cette piste (masque spectral)
+                origin = _origin_of(project, stem)
+                if origin not in seg:
+                    return None
+                sib = [k for k in cur if _origin_of(project, k) == origin]
+                total = sum(cur[k][s:e] for k in sib)
+                new = transfer_share(cur[stem][s:e], total, seg[origin])
             diff = new - cur[stem][s:e]
             # La différence est rendue à « Autres » (ou retirée) pour que le mélange reste identique.
             changes = {stem: new}
@@ -750,6 +769,10 @@ class SeparationEngine:
 
     def _alt_model_for(self, project: Project, stem: str, strat: str) -> tuple[str, int]:
         current = project.stems[stem].model if stem in project.stems else MODEL_6S
+        if stem not in _MODEL_KEYS:          # piste issue d'« Autres » ou d'une extraction : modèles 6 pistes
+            if strat == "precise":
+                return MODEL_6S, 4
+            return (MODEL_6S, 2) if current in (MODEL_SW, MODEL_WOODWINDS) else (MODEL_SW, 1)
         if current == MODEL_SW:
             return (MODEL_6S, 4) if strat == "alt_model" else (MODEL_SW, 1)
         if strat == "precise":
@@ -775,6 +798,48 @@ class SeparationEngine:
             return out
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+
+_MODEL_KEYS = {"vocals", "drums", "bass", "guitar", "piano", "other"}
+# poids du modèle principal (BS-RoFormer, le plus propre) dans la Très haute qualité. Le même poids pour
+# toutes les pistes : la somme des pistes reste exactement celle du morceau
+ENSEMBLE_W = 0.6
+
+
+def ensemble_stems(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Moyenne pondérée de deux séparations (mêmes pistes). La somme des pistes reste celle du morceau."""
+    out = dict(a)
+    for k, x in a.items():
+        y = b.get(k)
+        if y is not None and len(y) == len(x):
+            out[k] = (ENSEMBLE_W * x + (1 - ENSEMBLE_W) * y).astype(np.float32)
+    return out
+
+
+def _origin_of(project: Project, key: str) -> str:
+    """Sortie du modèle de séparation d'où vient la piste (pour les recalculs de zone)."""
+    from musiparts.core import instruments as I
+
+    if key in _MODEL_KEYS:
+        return key
+    st = project.stems.get(key)
+    inst = st.inst if st else ""
+    return inst if inst in I.MODEL_SOURCES else "other"
+
+
+def transfer_share(part: np.ndarray, total: np.ndarray, new_total: np.ndarray) -> np.ndarray:
+    """Part de `part` dans `total` (masque spectral), appliquée à la nouvelle version `new_total`."""
+    import librosa
+
+    n = len(part)
+    out = np.zeros_like(part)
+    for c in range(part.shape[1]):
+        P = librosa.stft(part[:, c], n_fft=2048, hop_length=512)
+        T = librosa.stft(total[:, c], n_fft=2048, hop_length=512)
+        N = librosa.stft(new_total[:, c], n_fft=2048, hop_length=512)
+        m = np.clip(np.abs(P) / (np.abs(T) + 1e-8), 0.0, 1.0)
+        out[:, c] = librosa.istft(N * m, hop_length=512, length=n)
+    return out.astype(np.float32)
 
 
 def tag_audio(data: np.ndarray) -> dict[str, float]:

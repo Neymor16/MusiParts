@@ -191,12 +191,7 @@ def transcribe(project: Project, stem: str, params: TrParams | None = None,
         raw = run_basic_pitch(project.stem_path(stem))
         np.savez_compressed(_raw_path(project, stem), **raw)
         notes = notes_from_raw(raw, params)
-        from musiparts.core import settings
-
-        if settings.get("auto_clean"):
-            progress(0.85, "Nettoyage automatique de la partition…")
-            notes, report = auto_clean(project, notes, raw, inst, params)
-            project.scores.setdefault(stem, {})["clean_report"] = report
+        # le nettoyage se fait à la demande (bouton « Nettoyeur » de la page Partitions)
     tr = Transcription(stem, params, notes, inst)
     tr.save(project)
     progress(1.0, f"{len(notes)} notes trouvées")
@@ -214,7 +209,9 @@ def auto_clean(project: Project, notes: list[Note], raw, inst: str, params: TrPa
         learned = learning.load_model(inst)
     except Exception:  # noqa: BLE001
         learned = None
-    return clean_notes(notes, raw, inst, key_sharps=project.key_sharps, mono=params.mono, learned=learned)
+    beat = 60.0 / max(30.0, (project.tempo or 120.0) * params.tempo_factor)
+    return clean_notes(notes, raw, inst, key_sharps=project.key_sharps, mono=params.mono, learned=learned,
+                       beat=beat)
 
 
 def transcribe_file(path: Path, inst: str, params: TrParams | None = None, engine: str = "auto",
