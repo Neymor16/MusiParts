@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements.txt pytest
           pip install basic-pitch==0.4.0 --no-deps
           pip install tinysoundfont==0.3.7 --no-deps
-          pip install beat-this==1.1.0 --no-deps
+          pip install beat-this==1.1.0 rotary-embedding-torch==0.8.9 --no-deps
           pip install soxr einops
       - name: Tests
         env:
@@ -75,7 +75,7 @@ jobs:
           # sons des instruments pour le lecteur de partition (sans pyaudio : MusiParts joue le son lui-même)
           pip install tinysoundfont==0.3.7 --no-deps
           # détection des temps et des mesures (Beat This!, MIT) ; torchaudio est remplacé par musiparts._shims
-          pip install beat-this==1.1.0 --no-deps
+          pip install beat-this==1.1.0 rotary-embedding-torch==0.8.9 --no-deps
           pip install soxr einops
           python -c "import torch; print('torch', torch.__version__)"
           if [ "$RUNNER_OS" = "Windows" ]; then

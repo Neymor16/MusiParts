@@ -163,6 +163,9 @@ def guess_meter(acc: np.ndarray) -> tuple[int, int]:
     return best[0], best[1]
 
 
+LAST_ERROR = ""      # dernière raison du repli sur librosa (affichée par l'autotest)
+
+
 def analyze(path: Path, use_model: bool = True) -> Rhythm:
     import librosa
 
@@ -175,7 +178,9 @@ def analyze(path: Path, use_model: bool = True) -> Rhythm:
             try:
                 beats, downs = _beat_this(y, sr, ck)
                 engine = "beat-this"
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                global LAST_ERROR
+                LAST_ERROR = f"{exc.__class__.__name__}: {exc}"[:200]
                 beats = downs = None
     if beats is None or len(beats) < 4:
         beats = _librosa_beats(y, sr)

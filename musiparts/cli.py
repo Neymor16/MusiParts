@@ -161,6 +161,10 @@ def _check_rhythm() -> str:
         raise RuntimeError(f"tempo {r.tempo} au lieu de 100 ({r.engine})")
     down = r.beats[r.downbeat]
     ok = min(abs(down - (0.5 + beat * (1 + 4 * k))) for k in range(10)) < 0.1
+    from musiparts.core import rhythm
+
+    if r.engine != "beat-this" and rhythm.beat_this_checkpoint() is not None:
+        raise RuntimeError(f"modèle Beat This présent mais inutilisable : {rhythm.LAST_ERROR or 'raison inconnue'}")
     return f"{r.tempo:.0f} BPM, {r.beats_per_bar}/4, premier temps {'juste' if ok else 'décalé'} ({r.engine})"
 
 
