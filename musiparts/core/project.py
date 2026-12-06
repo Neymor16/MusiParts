@@ -79,6 +79,11 @@ class Project:
     moved_to_other: list = field(default_factory=list)  # pistes jouées trop peu, rangées dans « Autres »
     autofixed: list = field(default_factory=list)       # passages nettoyés automatiquement [piste, début, fin]
     target_tracks: int = 0                             # nombre de pistes demandé (0 : libre)
+    beats: list = field(default_factory=list)          # instants des temps détectés (tempo variable)
+    downbeat: int = 0                                  # indice du premier « premier temps » dans beats
+    time_sig_user: bool = False                        # mesure choisie à la main
+    extracted: list = field(default_factory=list)      # pistes dédiées créées (instruments trouvés en plus)
+    quality_note: str = ""                             # avertissement si la source est très compressée
     doubts: dict = field(default_factory=dict)         # piste -> [[début, fin, score], ...]
     stems: dict[str, Stem] = field(default_factory=dict)
     scores: dict[str, dict] = field(default_factory=dict)

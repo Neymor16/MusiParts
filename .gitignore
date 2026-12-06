@@ -8,3 +8,4 @@ dist/
 *.egg-info/
 .pytest_cache/
 packaging/sounds/*.sf2
+packaging/models/*.ckpt

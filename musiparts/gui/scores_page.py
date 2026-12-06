@@ -25,6 +25,34 @@ from musiparts.paths import musescore_exe
 NOTES_KEY = "__notes__"
 
 
+class ScorePageView(QSvgWidget):
+    """Une page de partition, avec la ligne rouge de lecture par-dessus."""
+
+    def __init__(self, svg: str, parent=None):
+        super().__init__(parent)
+        self.load(QByteArray(svg.encode("utf-8")))
+        self.line = None            # (x, haut, bas) en fraction de la page
+
+    def set_line(self, line) -> None:
+        if line != self.line:
+            self.line = line
+            self.update()
+
+    def paintEvent(self, ev) -> None:  # noqa: N802
+        super().paintEvent(ev)
+        if not self.line:
+            return
+        from PySide6.QtGui import QColor, QPainter, QPen
+
+        x, top, bot = self.line
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(220, 30, 40, 220), 2.2))
+        X = x * self.width()
+        p.drawLine(int(X), int(top * self.height()), int(X), int(bot * self.height()))
+        p.end()
+
+
 def _dot_icon(color: str):
     from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 
@@ -71,6 +99,8 @@ class ScoresPage(QWidget):
         self.tr: Transcription | None = None
         self.files: dict[str, Path] = {}
         self.svgs: list[str] = []
+        self.pages: list = []
+        self._cursor, self._tmap = [], None
         self._stem_audio: np.ndarray | None = None
 
         root = QHBoxLayout(self)
@@ -160,6 +190,15 @@ class ScoresPage(QWidget):
         self.hear_notes.setToolTip("La partition jouée avec le son de l'instrument")
         self.hear_notes.setChecked(True)
         self.hear_notes.toggled.connect(self._audible)
+        from musiparts.core import settings as _settings
+
+        self.clean_box = QCheckBox("Nettoyage automatique")
+        self.clean_box.setToolTip("Compare la partition à l'enregistrement et corrige les principales erreurs :\n"
+                                  "notes parasites, notes oubliées, erreurs d'octave, notes hors tessiture\n"
+                                  "ou hors tonalité. Annulable (Ctrl+Z).")
+        self.clean_box.setChecked(bool(_settings.get("auto_clean")))
+        self.clean_box.toggled.connect(self._toggle_clean)
+        self._clean_undo = None          # (notes avant, notes après) du dernier nettoyage
         self.flag_btn = QPushButton("Signaler une erreur")
         self.flag_btn.setObjectName("Flag")
         self.flag_btn.setEnabled(False)
@@ -171,6 +210,8 @@ class ScoresPage(QWidget):
         bar.addWidget(label("Écouter", "Dim"))
         bar.addWidget(self.hear_track)
         bar.addWidget(self.hear_notes)
+        bar.addSpacing(14)
+        bar.addWidget(self.clean_box)
         bar.addStretch(1)
         bar.addWidget(self.flag_btn)
         main.addLayout(bar)
@@ -342,6 +383,7 @@ class ScoresPage(QWidget):
         if not cur or not self.project:
             return
         self.player.stop()
+        self._clean_undo = None
         self.stem = cur.data(Qt.ItemDataRole.UserRole)
         st = self.project.stems[self.stem]
         name = preset_for(st.inst).name
@@ -416,6 +458,8 @@ class ScoresPage(QWidget):
             if w:
                 w.deleteLater()
         self.svgs = []
+        self.pages = []
+        self._cursor, self._tmap = [], None
 
     def _render_score(self, quiet: bool = False) -> None:
         """Met en page la partition. `quiet` : après une modification, en arrière-plan sans bloquer."""
@@ -423,17 +467,22 @@ class ScoresPage(QWidget):
         stem = self.stem
 
         def job(progress, emit):
-            from musiparts.core.render import musicxml_to_svgs
+            from musiparts.core.render import musicxml_render
             from musiparts.core.score_errors import ScoreError
+            from musiparts.core.transcriber import score_time_map
 
             progress(0.2, "Mise en page de la partition…")
             files = export_score(project, tr)
             progress(0.7, "Dessin de la partition…")
             try:
-                svgs = musicxml_to_svgs(files["musicxml"])
+                svgs, cursor = musicxml_render(files["musicxml"])
             except Exception as exc:  # noqa: BLE001
                 raise ScoreError.wrap(exc, "dessin") from exc
-            return stem, files, svgs
+            try:
+                tmap = None if files.get("simplified") else score_time_map(project, tr)
+            except Exception:  # noqa: BLE001
+                tmap = None
+            return stem, files, svgs, (cursor, tmap)
 
         if not quiet:
             self.run("Mise en page de la partition…", job, self._on_rendered, on_fail=self._on_render_failed)
@@ -452,11 +501,12 @@ class ScoresPage(QWidget):
         w.start()
 
     def _on_rendered(self, res) -> None:
-        stem, files, svgs = res
+        stem, files, svgs, (cursor, tmap) = res
         if stem != self.stem:
             return
         self._clear_score()
         self.files, self.svgs = files, svgs
+        self._cursor, self._tmap = cursor, tmap
         width = max(500, self.score_scroll.viewport().width() - 40)
         if files.get("simplified"):
             note = label("Partition écrite en version simplifiée : le rythme exact ne pouvait pas être noté. "
@@ -464,12 +514,32 @@ class ScoresPage(QWidget):
             note.setStyleSheet("color: #7a5a14; padding: 8px 14px;")
             self.score_lay.addWidget(note)
         for svg in svgs:
-            w = QSvgWidget()
-            w.load(QByteArray(svg.encode("utf-8")))
+            w = ScorePageView(svg)
             w.setFixedSize(width, int(width * 1.414))
             self.score_lay.addWidget(w, 0, Qt.AlignmentFlag.AlignHCenter)
+            self.pages.append(w)
+        self._update_score_line(self.player.position)
         if self.tr:
             self.info.setText(self._info_text())
+
+    def _update_score_line(self, t: float) -> None:
+        """Ligne rouge sur la partition, au même rythme que la lecture ; la page suit."""
+        if not self.pages:
+            return
+        hit = None
+        if self._cursor and self._tmap is not None and len(self._tmap[0]) and t > 0:
+            from musiparts.core.render import cursor_at
+
+            ts, qs = self._tmap
+            if ts[0] - 0.05 <= t <= ts[-1] + 0.5:
+                hit = cursor_at(self._cursor, float(np.interp(t, ts, qs)))
+        for i, w in enumerate(self.pages):
+            w.set_line(hit[1:] if hit and hit[0] == i else None)
+        if hit and self.player.playing and self.tabs.currentIndex() == 0 and hit[0] < len(self.pages):
+            w = self.pages[hit[0]]
+            y = int(w.y() + (hit[2] + hit[3]) / 2 * w.height())
+            self.score_scroll.ensureVisible(int(w.x() + hit[1] * w.width()), y, 40,
+                                            self.score_scroll.viewport().height() // 3)
 
     def _info_text(self) -> str:
         p = self.tr.params
@@ -512,6 +582,8 @@ class ScoresPage(QWidget):
                  self._after_transcribe)
 
     def _after_transcribe(self, tr: Transcription) -> None:
+        self._raw_key = None
+        self._clean_undo = None
         self._refresh_list()
         if tr.stem == self.stem:
             self.tr = tr
@@ -584,6 +656,8 @@ class ScoresPage(QWidget):
     def _settings_changed(self, *_a) -> None:
         if self._loading_settings or not self.project:
             return
+        if self.project.time_sig != self.timesig.currentText():
+            self.project.time_sig_user = True
         self.project.time_sig = self.timesig.currentText()
         self.project.key_sharps = self.keysig.currentData()
         self.project.save()
@@ -594,6 +668,10 @@ class ScoresPage(QWidget):
         if not self.project:
             return
         self.project.beat_offset = float(self.player.position)
+        if self.project.beats:          # tempo variable : ce temps devient le premier de la mesure
+            import numpy as np
+
+            self.project.downbeat = int(np.argmin(np.abs(np.asarray(self.project.beats) - self.player.position)))
         self.project.save()
         self.log.add_manual_edit(self.project.title, self.stem or "", "", "downbeat",
                                  {"at": self.project.beat_offset})
@@ -638,6 +716,11 @@ class ScoresPage(QWidget):
         sc = self.project.scores.setdefault(self.stem, {})
         sc.setdefault("reviewed", []).append([z[0], z[1]])
         self.project.save()
+        if verdict == "ok" and self.tr:
+            from musiparts.core import learning
+
+            self._learn(learning.record_validated_zone, self.project, self.stem, self.tr.inst, z[0], z[1],
+                        list(self.roll.notes), self._raw())
         self._current_zone = None
         self.player.pause()
         self.player.set_loop(None, None)
@@ -649,11 +732,76 @@ class ScoresPage(QWidget):
         self.roll.ghost = [n for n in notes if a <= n[0] < b]
         self.roll.update()
 
+    def _raw(self):
+        if getattr(self, "_raw_key", None) != (self.project, self.stem):
+            self._raw_key = (self.project, self.stem)
+            try:
+                self._raw_cache = load_raw(self.project, self.stem)
+            except Exception:  # noqa: BLE001
+                self._raw_cache = None
+        return self._raw_cache
+
+    def _learn(self, fn, *args) -> None:
+        """Apprentissage en arrière-plan : il ne doit jamais ralentir ni bloquer l'éditeur."""
+        import threading
+
+        def run():
+            try:
+                fn(*args)
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _toggle_clean(self, on: bool) -> None:
+        from musiparts.core import settings
+        from musiparts.core.cleanup import clean_notes, describe
+        from musiparts.core.transcriber import auto_clean, notes_from_raw
+
+        settings.set("auto_clean", bool(on))
+        if not self.tr or not self.project or not self.stem:
+            return
+        raw = self._raw()
+        if raw is None or self.tr.inst == "drums":
+            self.info.setText(self._info_text() + "  ·  nettoyage : analyse indisponible, relancez la transcription")
+            return
+        before = list(self.roll.notes)
+        if on:
+            new, report = auto_clean(self.project, before, raw, self.tr.inst, self.tr.params)
+            msg = "nettoyage : " + describe(report)
+        else:
+            sc = self.project.scores.get(self.stem, {})
+            if self._clean_undo and sorted(self._clean_undo[1]) == sorted(before):
+                new = self._clean_undo[0]
+            elif sc.get("clean_report") and not sc.get("edited"):
+                new = notes_from_raw(raw, self.tr.params)       # la transcription d'origine, sans nettoyage
+            else:
+                self.info.setText(self._info_text() + "  ·  nettoyage désactivé pour les prochaines transcriptions")
+                return
+            msg = "nettoyage retiré"
+        new = [tuple(n) for n in new]
+        if sorted(new) == sorted(before):
+            self.info.setText(self._info_text() + f"  ·  {msg}")
+            return
+        self.roll._push_undo(before)
+        self.roll.notes = new
+        self.roll._after_history("nettoyage")
+        self._clean_undo = (before, new) if on else None
+        self.info.setText(self._info_text() + f"  ·  {msg}")
+
     def _on_edit(self, action: str, detail: dict) -> None:
         if not self.tr:
             return
         self.tr.notes = sorted(self.roll.notes)
         self.tr.save(self.project)
+        if action not in ("nettoyage", "undo", "redo"):
+            self.project.scores.setdefault(self.stem, {})["edited"] = True
+            self.project.save()
+        if action in ("delete", "add", "transpose") and detail.get("note"):
+            from musiparts.core import learning
+
+            self._learn(learning.record_edit, self.project, self.stem, self.tr.inst, action, dict(detail),
+                        self._raw(), list(self.roll.notes))
         self.log.add_manual_edit(self.project.title, self.stem, self.stem, action, detail)
         self._refresh_list()
         self.info.setText(f"{len(self.tr.notes)} notes  ·  modifiée à la main")
@@ -750,3 +898,4 @@ class ScoresPage(QWidget):
         self.time.setText(fmt_time(t))
         self.roll.playhead = t
         self.roll.update()
+        self._update_score_line(t)

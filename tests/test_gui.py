@@ -23,7 +23,7 @@ def test_main_window_builds():
     w = MainWindow()
     w.show()
     app.processEvents()
-    assert w.stack.count() == 4
+    assert w.stack.count() == 5
     w.close()
 
 

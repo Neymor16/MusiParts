@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publier:
+        description: "Publier une Release publique (tag v<version> créé sur ce commit)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,6 +32,8 @@ jobs:
           pip install -r requirements.txt pytest
           pip install basic-pitch==0.4.0 --no-deps
           pip install tinysoundfont==0.3.7 --no-deps
+          pip install beat-this==1.1.0 --no-deps
+          pip install soxr einops
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
@@ -67,6 +74,9 @@ jobs:
           pip install basic-pitch==0.4.0 --no-deps
           # sons des instruments pour le lecteur de partition (sans pyaudio : MusiParts joue le son lui-même)
           pip install tinysoundfont==0.3.7 --no-deps
+          # détection des temps et des mesures (Beat This!, MIT) ; torchaudio est remplacé par musiparts._shims
+          pip install beat-this==1.1.0 --no-deps
+          pip install soxr einops
           python -c "import torch; print('torch', torch.__version__)"
           if [ "$RUNNER_OS" = "Windows" ]; then
             python -c "import torch_directml as d; print('DirectML', d.device_count(), [d.device_name(i) for i in range(d.device_count())])" || true
@@ -78,6 +88,13 @@ jobs:
           curl -fL --retry 4 -o packaging/sounds/GeneralUser-GS.sf2 \
             https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2
           ls -l packaging/sounds
+      - name: Modèle de détection des temps (Beat This!, licence MIT)
+        shell: bash
+        run: |
+          mkdir -p packaging/models
+          curl -fL --retry 4 -o packaging/models/beat_this_final0.ckpt \
+            https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt || echo "indisponible : librosa sera utilisé"
+          ls -l packaging/models
       - name: Version
         id: v
         shell: bash
@@ -124,10 +141,15 @@ jobs:
             dist/*.tar.gz
           retention-days: 14
       - name: Publier la version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publier)
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          tag_name: v${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: MusiParts ${{ steps.v.outputs.version }}
+          body_path: packaging/release-notes.md
+          prerelease: ${{ contains(steps.v.outputs.version, '-') }}
+          make_latest: true
           files: |
             dist/*.exe
             dist/*.zip

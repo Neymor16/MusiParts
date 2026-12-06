@@ -25,6 +25,12 @@ def run() -> int:
     f.setPointSizeF(10)
     app.setFont(f)
     try:
+        from musiparts.core import settings
+
+        settings.apply_power()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         ffmpeg_exe()
     except Exception:  # signalé plus tard, à l'import d'un fichier
         pass

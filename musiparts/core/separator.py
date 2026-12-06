@@ -126,7 +126,7 @@ class _ProgressTracker:
         import time as _time
 
         self.cb, self.lo, self.hi, self.expected = cb, lo, hi, max(1, expected_passes)
-        self.done_passes, self.last_frac = 0, 0.0
+        self.done_passes, self.last_frac, self.shown = 0, 0.0, 0.0
         self.label, self.t0, self.last_msg = label, _time.monotonic(), 0.0
 
     def stop(self) -> None:
@@ -142,10 +142,19 @@ class _ProgressTracker:
         if unit == "iB":
             self.cb(self.lo, f"Téléchargement du modèle (première utilisation)… {int(frac * 100)} %")
             return
-        if frac < self.last_frac:      # une nouvelle passe commence
-            self.done_passes += 1
+        import time as _time
+
+        if frac < self.last_frac:      # une nouvelle boucle commence
+            if self.expected == 1:
+                # Modèle en une passe : certains (ex. « vents », architecture VR) enchaînent de courtes
+                # boucles de préparation avant le vrai calcul. On suit la boucle en cours, sinon la barre
+                # restait bloquée à 99 % pendant tout le calcul.
+                self.t0 = _time.monotonic()
+            else:
+                self.done_passes += 1
         self.last_frac = frac
-        overall = min(0.99, (self.done_passes + frac) / self.expected)
+        overall = min(0.99, frac if self.expected == 1 else (self.done_passes + frac) / self.expected)
+        overall = self.shown = max(overall, getattr(self, "shown", 0.0))   # la barre ne recule jamais
         msg = ""
         if self.label and overall > 0.02:
             import time as _time
@@ -156,6 +165,9 @@ class _ProgressTracker:
                 left = (now - self.t0) * (1 - overall) / overall
                 when = f"environ {int(left // 60) + 1} min" if left >= 60 else "moins d'une minute"
                 msg = f"{self.label} : {int(overall * 100)} % · reste {when}"
+                if frac >= 1.0 and (self.expected == 1 or self.done_passes + 1 >= self.expected):
+                    # calcul fini : reste l'assemblage et l'écriture des pistes (peut durer sur processeur)
+                    msg = f"{self.label} : finalisation des pistes…"
         self.cb(self.lo + (self.hi - self.lo) * overall, msg)
 
 
@@ -256,14 +268,18 @@ def _cuda_name() -> str | None:
 
 
 def compute_device() -> tuple[str, str]:
-    """(type, description) : cuda / directml / cpu."""
+    """(type, description) : cuda / directml / cpu (selon le matériel et l'onglet Paramètres)."""
+    from musiparts.core import settings
+
+    if settings.get("device") == "cpu":
+        return "cpu", f"processeur ({settings.threads()} cœurs utilisés)"
     name = _cuda_name()
     if name:
         return "cuda", f"carte graphique {name} (CUDA)"
     name = _dml_adapter()
     if name:
         return "directml", f"carte graphique {name} (DirectML)"
-    return "cpu", f"processeur ({os.cpu_count() or 1} cœurs)"
+    return "cpu", f"processeur ({settings.threads()} cœurs utilisés)"
 
 
 def _has_gpu() -> bool:
@@ -315,7 +331,9 @@ class SeparationEngine:
 
         import audio_separator.separator.architectures  # noqa: F401  (charge les modules à patcher)
         _install_tqdm_hook()
-        key = (model, shifts, compute_device()[0])
+        from musiparts.core import settings
+
+        key = (model, shifts, compute_device()[0], settings.get("power"))
         sep = self._cache.get(key)
         if sep is None:
             sep = Separator(
@@ -329,7 +347,8 @@ class SeparationEngine:
                                "segments_enabled": True},
                 # RoFormer : 2 fenêtres qui se chevauchent au lieu de 4 sans carte graphique
                 # (deux fois plus rapide, différence inaudible)
-                mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": None,
+                mdxc_params={"segment_size": 256, "override_model_segment_size": False,
+                             "batch_size": settings.gpu_batch() if _has_gpu() else 1,
                              "overlap": None if _has_gpu() else 2, "pitch_shift": 0},
             )
             sep.load_model(model_filename=model)
@@ -449,6 +468,7 @@ class SeparationEngine:
                 try:
                     wav = audio.save(work / "other.wav", stems["other"])
                     res = self.run_model(MODEL_WOODWINDS, wav, work / "wood", progress=progress, lo=0.63, hi=0.75)
+                    progress(0.75, "Vérification de la piste vents (reconnaissance des instruments)…")
                     wood = _fit_length(audio.load(res["woodwinds"]), n)
                     tw = self._tag_detail(wood) if presence_ratio(wood, mix) > min_active else None
                     heard_w = V.heard(tw[0]) if tw else []
@@ -557,6 +577,26 @@ class SeparationEngine:
             progress(0.92, "Vérification de l'instrument de chaque piste…")
             verify_project(project, stems, auto_fix=True, manual=selected is not None, feedback=feedback,
                            tags=tags)
+
+            # --- une piste par instrument : ceux entendus en plus dans une piste reçoivent la leur
+            check_cancel()
+            progress(0.93, "Recherche d'instruments en plus dans chaque piste…")
+            try:
+                from musiparts.core.extract import extract_extras
+
+                before = {k: float(np.abs(v).sum()) for k, v in stems.items()}
+                created = extract_extras(self, project, stems, mix, work, mode,
+                                         lambda p, m: progress(0.93 + 0.02 * p, m), min_presence, target_tracks)
+                changed = [k for k, v in stems.items() if k in project.stems
+                           and (k in created or abs(float(np.abs(v).sum()) - before.get(k, -1)) > 1e-3)]
+                for k in changed:
+                    audio.save(project.folder / project.stems[k].file, stems[k])
+                if changed:
+                    verify_project(project, stems, auto_fix=True, manual=selected is not None,
+                                   feedback=feedback, keys=changed)
+                project.extracted = created
+            except Exception as exc:  # noqa: BLE001  un plus, pas une étape indispensable
+                log.warning("Pistes dédiées impossibles : %s", exc)
 
             # --- correction automatique des passages douteux
             check_cancel()

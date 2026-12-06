@@ -12,40 +12,37 @@ Logiciel Windows et Linux qui :
 
 Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Python, modèles de calcul, ffmpeg).
 
-### Nouveautés de la version 1.3
+### Version 1.0 : la première version publique
 
-- **Haute qualité** : avant la séparation, on choisit entre la détection automatique et le choix des instruments,
-  et on indique le **nombre de pistes** voulu. Les pistes les moins présentes rejoignent « Autres » s'il y en a
-  trop ; MusiParts ne crée jamais plus de pistes qu'il ne trouve d'instruments distincts.
-- **Lecteur de partition avec le vrai son de l'instrument** (piano, violoncelle, flûte, batterie…), grâce à la
-  banque de sons libre GeneralUser GS (embarquée).
-- **Éditeur de notes** : double-clic pour ajouter, glisser pour déplacer ou allonger, clic droit pour les options,
-  outil crayon, annuler / rétablir, zoom, aimantation sur la grille rythmique, aperçu sonore de chaque note.
-- **Erreurs de partition expliquées** : chaque cas (rythme impossible à écrire, fichier verrouillé, mémoire,
-  piste vide…) affiche sa cause et la solution, avec un code ; en cas d'échec, une version simplifiée est tentée.
-  Corrige aussi l'échec de toutes les partitions quand le dossier Windows contient des accents.
-- Interface allégée : textes plus courts, détails dans les infobulles.
+Les versions 1.1 à 1.3 étaient des préversions de test. La 1.0 rassemble tout et ajoute :
 
-### Nouveautés de la version 1.1
+- **Une piste pour chaque instrument entendu** : si la reconnaissance entend un instrument de plus dans une piste
+  (une flûte dans la voix, une clarinette dans les cordes…), il reçoit sa propre piste et son son est retiré de
+  la piste d'origine. Valable pour tous les instruments, pas seulement les vents.
+- **Partitions plus justes**, mesurées sur un banc d'essai (chorals de Bach joués par 8 instruments) :
+  - *double vérification des notes tenues* : justesse moyenne des notes 0,81 → 0,88 (flûte 0,62 → 0,91,
+    violon 0,39 → 0,60, basse 0,86 → 0,94) ;
+  - *rythme* : détection des temps et des premiers temps, tempo variable suivi, mesure 2/4, 3/4 ou 4/4
+    reconnue ; notes placées au bon endroit dans la mesure : 2 % → 62 %.
+- **Nettoyage automatique** (case dans le lecteur de partition) : la partition est comparée à l'enregistrement
+  pour corriger les principales erreurs (notes parasites ou oubliées, octave, tessiture, tonalité). Annulable.
+- **Ligne rouge** qui avance sur la partition pendant la lecture ; la page suit.
+- **MusiParts apprend de vos corrections** : chaque correction de note est d'abord vérifiée contre
+  l'enregistrement (une erreur de clic ne compte pas), puis sert à affiner le nettoyage pour cet instrument
+  sur votre ordinateur. Le réglage appris ne s'active que s'il fait mieux que sans lui.
+- **Partage volontaire** des corrections vérifiées (Paramètres → « Envoyer mes corrections ») : des mesures sur
+  les notes, sans audio ni titre ni nom, pour réentraîner les modèles de la version suivante.
+- **Onglet Paramètres** : dossier d'enregistrement des morceaux, calcul sur la carte graphique ou le processeur,
+  puissance utilisée (Économie, Équilibré, Maximum).
+- **Haute qualité** : le nombre de pistes se choisit avec des boutons de 2 à 16.
+- **Avertissement** quand la source est très compressée (aigus coupés), avec le conseil d'utiliser un meilleur fichier.
+- **Signaler un problème** en un clic : le rapport (version, matériel, dernière erreur, sans chemin personnel)
+  s'ouvre prérempli sur GitHub.
+- Corrigé : séparation des vents qui restait longtemps à 99 %, petit trait en bas à droite de la barre d'état.
 
-- **Reconnaissance des instruments** avant la séparation (violon, violoncelle, flûte, saxophone, trompette, orgue,
-  vibraphone… 25 instruments) : plus de piste « Voix » vide sur un morceau instrumental, et « Autres » est
-  renommée d'après ce qu'elle contient.
-- **Mode manuel** : tu coches les instruments présents (pré-cochés par la reconnaissance) ; ce qui n'est pas
-  coché va dans « Autres », et deux instruments coché(s) dans « Autres » sont séparés grave / aigu.
-- **Zones douteuses** surlignées en orange sur les pistes et les partitions, avec « Zone douteuse suivante »,
-  « ✓ C'est bon » et « ⚑ Corriger » (tes réponses ajustent la sensibilité).
-- Nouveaux signalements : **« Des pistes sont mélangées »** (division d'une piste en deux) et **« Ce n'est pas le
-  bon instrument »** (renommage) ; la partition s'adapte à l'instrument (clé, transposition).
-- Menu ••• sur chaque piste : renommer, diviser, fusionner, séparer voix principale / chœurs, détailler la batterie.
-- **Tempo, mesure et tonalité** modifiables à la main sur la page Partitions.
-- **Vérification après séparation** : chaque piste repasse par la reconnaissance d'instruments. Une piste mal
-  nommée par le modèle est renommée (ex. « Guitare » qui contient des violoncelles), une piste qui ne contient
-  que des fuites est écartée, et « Autres » affiche ce qu'elle contient (et où on l'entend).
-- **Téléchargement des modèles fiable** : plusieurs connexions, reprise après coupure, progression en Mo avec
-  vitesse et temps restant ; bouton **Annuler** pour arrêter n'importe quel traitement.
-- **Supprimer** un projet ou tous les projets depuis l'accueil ; un morceau dont la séparation a été annulée
-  peut être relancé d'un clic.
+Déjà présent depuis les préversions : reconnaissance de 25 instruments, mode manuel, zones douteuses, éditeur de
+notes à la souris, lecture de la partition avec le vrai son de l'instrument, tempo / mesure / tonalité modifiables,
+corrections proposées à l'écoute, erreurs de partition expliquées.
 
 ![Pistes séparées](docs/pistes.png)
 
@@ -65,6 +62,12 @@ Actions pour la dernière construction) :
 Au premier lancement d'une séparation, le modèle (≈ 55 Mo en mode Rapide, ≈ 700 Mo en Haute qualité)
 est téléchargé une fois pour toutes.
 
+## Signaler un problème
+
+Les retours des premiers utilisateurs sont précieux. Dans le logiciel : **Paramètres → « Signaler un problème »**
+(le rapport est prérempli), ou directement dans l'onglet [Issues](https://github.com/Neymor16/MusiParts/issues/new/choose).
+Pour une partition ou une piste ratée, indiquez le morceau (lien) et le passage (minute:seconde).
+
 ## Comment ça marche
 
 | Étape | Outil |
@@ -73,7 +76,9 @@ est téléchargé une fois pour toutes.
 | Séparation | [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) : HT-Demucs 6 pistes (mode Rapide), BS-RoFormer SW 6 pistes (Haute qualité), puis modèle « vents » sur « Autres », partage grave / aigu, vérification des instruments et nettoyage automatique des passages mélangés |
 | Carte graphique | NVIDIA (CUDA) ou, sous Windows, AMD / Intel / NVIDIA via DirectML ; repli automatique sur le processeur |
 | Corrections de séparation | filtre anti-fuite (masque de Wiener entre deux pistes), recalcul de la zone avec un autre modèle, recalcul plus précis, lissage des artefacts, déplacement vers la bonne piste |
-| Transcription | [Basic Pitch](https://github.com/spotify/basic-pitch) (modèle ONNX) ; batterie : détection d'attaques + classification grosse caisse / caisse claire / charleston |
+| Transcription | [Basic Pitch](https://github.com/spotify/basic-pitch) (modèle ONNX) + double vérification des notes tenues ; batterie : détection d'attaques + classification grosse caisse / caisse claire / charleston |
+| Rythme | [Beat This!](https://github.com/CPJKU/beat_this) (temps et premiers temps), repli sur librosa ; tempo variable |
+| Nettoyage | comparaison note par note avec l'analyse de l'enregistrement + règles musicales + réglage appris sur vos corrections vérifiées |
 | Corrections de partition | recalcul instantané de la zone avec d'autres seuils, octave, une note à la fois, grille rythmique, tempo ×2 / ÷2, édition note par note |
 | Partition | [music21](https://github.com/cuthbertLab/music21) (MusicXML, MIDI) et [Verovio](https://www.verovio.org) (affichage et PDF) |
 | Interface | PySide6 (Qt), thème sombre |
@@ -111,13 +116,21 @@ pip install -r requirements-build.txt && pyinstaller packaging/musiparts.spec --
 ```
 
 Chaque push sur `main` construit automatiquement les versions Windows et Linux (GitHub Actions).
-Pour publier une version : créer un tag `v1.0.0` ; les fichiers sont alors joints à une Release.
+Pour publier une version : lancer le workflow avec « Publier » (ou créer un tag `v1.0.0`) ; les fichiers sont alors joints à une Release.
 
 ## Limites connues
 
-- Le calcul se fait sur le processeur : compter 1 à 3 minutes par morceau en mode Rapide, plus en Haute qualité.
+- Sans carte graphique compatible, le calcul se fait sur le processeur : compter 1 à 3 minutes par morceau en
+  mode Rapide, plus en Haute qualité.
 - Les recalculs « avec un autre modèle » d'une zone prennent jusqu'à 2 minutes ; les autres corrections sont instantanées.
 - La transcription est très bonne pour une mélodie ou un piano, moyenne pour des accords denses ou une guitare saturée.
-- Instruments rares (cuivres, cordes…) : regroupés dans « Autres ».
+- Deux instruments de la même famille qui jouent exactement en même temps (deux violons à l'unisson) restent
+  dans la même piste.
+- Les sources très compressées (vidéos, MP3 à bas débit) donnent des résultats moins précis.
 - Télécharger depuis ces plateformes peut aller contre leurs conditions d'utilisation : usage personnel, sur des
   morceaux que tu as le droit d'utiliser.
+
+## Soutenir le projet
+
+MusiParts est gratuit. Si le logiciel vous est utile, vous pouvez soutenir son développement :
+[☕ Buy Me a Coffee](https://buymeacoffee.com/neymor)

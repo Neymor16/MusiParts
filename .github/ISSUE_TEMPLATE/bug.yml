@@ -1,0 +1,49 @@
+name: "🐞 Signaler un problème"
+description: Un plantage, une piste mal séparée, une partition fausse…
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci d'aider à améliorer MusiParts ! Astuce : dans le logiciel, **Paramètres → « Signaler un problème »**
+        remplit automatiquement la version, le matériel et la dernière erreur.
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type de problème
+      options:
+        - Le logiciel plante ou affiche une erreur
+        - Une piste est mal séparée (instrument manquant, mélangé, mal nommé)
+        - La partition est fausse (notes, rythme, tempo, mesure)
+        - Installation ou lancement
+        - Autre
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Que s'est-il passé ?
+      description: Ce que vous avez fait, ce que vous attendiez, ce que vous avez obtenu.
+    validations:
+      required: true
+  - type: input
+    id: song
+    attributes:
+      label: Morceau et passage
+      description: Lien du morceau (YouTube…) et passage concerné (minute:seconde), si c'est lié à un morceau.
+      placeholder: "https://youtu.be/… à 1:23"
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode de séparation
+      options: ["Rapide", "Haute qualité", "Je ne sais pas"]
+  - type: input
+    id: version
+    attributes:
+      label: Version de MusiParts et système
+      placeholder: "MusiParts 1.0.0 · Windows 11 · carte graphique ou non"
+  - type: textarea
+    id: details
+    attributes:
+      label: Message d'erreur, captures d'écran
+      description: Vous pouvez glisser des images ici. Le journal s'exporte depuis l'onglet Journal.

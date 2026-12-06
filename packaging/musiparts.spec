@@ -22,6 +22,12 @@ hiddenimports += collect_submodules("musiparts")
 SOUNDS = ROOT / "packaging" / "sounds"
 datas += [(str(f), "sounds") for f in SOUNDS.glob("*") if f.suffix in (".sf2", ".txt")]
 binaries += collect_dynamic_libs("tinysoundfont")
+MODELS = ROOT / "packaging" / "models"
+datas += [(str(f), "models") for f in MODELS.glob("*.ckpt")]
+try:
+    hiddenimports += collect_submodules("beat_this")
+except Exception:
+    pass
 hiddenimports += ["tinysoundfont"]
 datas += collect_data_files("music21", excludes=["corpus/**", "**/*.pdf"])
 binaries += collect_dynamic_libs("verovio")

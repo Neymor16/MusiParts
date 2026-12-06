@@ -1,0 +1,14 @@
+name: "💡 Proposer une idée"
+description: Une fonction qui manque, une amélioration
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Votre idée
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: À quoi cela servirait ?

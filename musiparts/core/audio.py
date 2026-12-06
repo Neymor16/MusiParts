@@ -81,3 +81,44 @@ def crossfade_replace(dst: np.ndarray, src: np.ndarray, start: int, end: int, fa
     w = w[:, None]
     out[start:end] = dst[start:end] * (1 - w) + src[start:end] * w
     return out
+
+
+def source_quality(path: Path) -> tuple[float, str]:
+    """Bande passante réelle de l'enregistrement (Hz) et avertissement éventuel.
+
+    Les fichiers très compressés (MP3/AAC à bas débit, vidéos) coupent les aigus : au-dessus de la coupure
+    il n'y a plus rien, et la séparation comme la transcription perdent en précision."""
+    import soundfile as sf
+
+    try:
+        info = sf.info(str(path))
+        n = min(info.frames, int(info.samplerate * 180))
+        y, sr = sf.read(str(path), frames=n, dtype="float32", always_2d=True)
+    except Exception:  # noqa: BLE001
+        return 0.0, ""
+    y = y.mean(axis=1)
+    if len(y) < sr:
+        return 0.0, ""
+    hop = 4096
+    frames = np.lib.stride_tricks.sliding_window_view(y, hop)[::hop * 4]
+    frames = frames[np.sqrt((frames ** 2).mean(axis=1)) > 1e-3]
+    if len(frames) < 4:
+        return 0.0, ""
+    spec = (np.abs(np.fft.rfft(frames * np.hanning(hop), axis=1)) ** 2).mean(axis=0)
+    f = np.fft.rfftfreq(hop, 1 / sr)
+    db = 10 * np.log10(spec + 1e-20)
+    # coupure nette (« falaise ») typique d'un encodeur à bas débit, pas la baisse naturelle des aigus
+    df = f[1] - f[0]
+    w1, w2 = int(1000 / df), int(1000 / df)
+    cutoff = 0.0
+    for i in range(len(f) - w2 - 2, int(4000 / df), -1):
+        below = db[i - w1:i].mean()
+        above = db[i + 2:i + 2 + w2].mean()
+        if below - above > 30:
+            cutoff = float(f[i])
+            break
+    if cutoff and cutoff < 15500:
+        return cutoff, (f"Source très compressée (aigus coupés vers {cutoff / 1000:.0f} kHz) : la séparation et la "
+                        "partition seront moins précises. Si possible, utilisez un fichier de meilleure qualité "
+                        "(WAV, FLAC ou MP3 320 kbit/s).")
+    return cutoff, ""

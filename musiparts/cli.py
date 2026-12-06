@@ -117,6 +117,7 @@ def selftest(separation: bool = False) -> int:
         ("Qt", lambda: __import__("PySide6").__version__),
         ("sons instruments", _check_instrument_sound),
         ("partition", _check_score),
+        ("rythme", _check_rhythm),
         ("DirectML", lambda: __import__("musiparts.core.separator", fromlist=["x"]).dml_status()),
         ("calcul sur", lambda: __import__("musiparts.core.separator", fromlist=["x"]).compute_device()[1]),
     ]
@@ -129,6 +130,38 @@ def selftest(separation: bool = False) -> int:
     if separation:
         ok = _selftest_separation() and ok
     return 0 if ok else 1
+
+
+def _check_rhythm() -> str:
+    """Morceau synthétique à 100 BPM en 4/4 avec une levée d'un temps : tempo et premier temps."""
+    import tempfile
+    from pathlib import Path
+
+    import numpy as np
+
+    from musiparts.core import audio, synth
+    from musiparts.core.rhythm import analyze
+
+    beat = 0.6
+    notes = []
+    chords = [[48, 60, 64, 67], [53, 60, 65, 69], [55, 59, 62, 67], [48, 60, 64, 67]]
+    notes.append((0.5, 0.5 + beat * 0.9, 67, 70))                  # levée
+    for bar in range(10):
+        for b in range(4):
+            t = 0.5 + beat * (1 + bar * 4 + b)
+            ch = chords[bar % 4]
+            if b == 0:
+                notes += [(t, t + beat * 1.9, p, 110) for p in ch]   # premier temps : accord long et appuyé
+            else:
+                notes.append((t, t + beat * 0.8, ch[1 + b % 3] + 12, 60))
+    y = synth.render_notes(notes, int((0.5 + beat * 44) * audio.SR), program=0)
+    wav = audio.save(Path(tempfile.mkdtemp()) / "r.wav", y)
+    r = analyze(wav)
+    if not r.beats or abs(r.tempo - 100) > 4:
+        raise RuntimeError(f"tempo {r.tempo} au lieu de 100 ({r.engine})")
+    down = r.beats[r.downbeat]
+    ok = min(abs(down - (0.5 + beat * (1 + 4 * k))) for k in range(10)) < 0.1
+    return f"{r.tempo:.0f} BPM, {r.beats_per_bar}/4, premier temps {'juste' if ok else 'décalé'} ({r.engine})"
 
 
 def _check_score() -> str:

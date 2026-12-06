@@ -382,11 +382,9 @@ class QualityOptionsDialog(QDialog):
     """Haute qualité : détection automatique ou instruments choisis, et nombre de pistes voulu (obligatoire)."""
 
     def __init__(self, last_target: int = 0, last_manual: bool = False, parent=None):
-        from PySide6.QtWidgets import QSpinBox
-
         super().__init__(parent)
         self.setWindowTitle("Séparation haute qualité")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(640)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(26, 22, 26, 20)
         lay.setSpacing(10)
@@ -406,15 +404,19 @@ class QualityOptionsDialog(QDialog):
         lay.addSpacing(10)
         lay.addWidget(label("Nombre de pistes", "H2"))
         row = QHBoxLayout()
-        self.count = QSpinBox()
-        self.count.setRange(1, 12)
-        self.count.setSpecialValueText("Choisir…")       # valeur 1 = pas encore choisi
-        self.count.setValue(last_target if last_target >= 2 else 1)
-        self.count.setMinimumWidth(130)
-        self.count.valueChanged.connect(self._update)
-        row.addWidget(self.count)
-        row.addWidget(label("pistes, « Autres » compris", "Dim"))
+        row.setSpacing(4)
+        self.count_group = QButtonGroup(self)
+        self.count_group.setExclusive(True)
+        for n in range(2, 17):
+            b = QPushButton(str(n))
+            b.setObjectName("Tool")
+            b.setCheckable(True)
+            b.setFixedSize(34, 32)
+            b.setChecked(n == last_target)
+            self.count_group.addButton(b, n)
+            row.addWidget(b)
         row.addStretch(1)
+        self.count_group.idToggled.connect(self._update)
         lay.addLayout(row)
         note = label("MusiParts ne crée pas plus de pistes qu'il ne reconnaît d'instruments distincts : "
                      "si le morceau en contient moins, vous obtiendrez moins de pistes que demandé.",
@@ -435,12 +437,13 @@ class QualityOptionsDialog(QDialog):
         self._update()
 
     def _update(self, *_a) -> None:
-        self.ok.setEnabled(self.count.value() >= 2)
-        self.ok.setToolTip("" if self.count.value() >= 2 else "Choisissez le nombre de pistes")
+        ok = self.count_group.checkedId() >= 2
+        self.ok.setEnabled(ok)
+        self.ok.setToolTip("" if ok else "Choisissez le nombre de pistes")
 
     def values(self) -> tuple[bool, int]:
         """(choix manuel des instruments, nombre de pistes)"""
-        return self.manual.isChecked(), int(self.count.value())
+        return self.manual.isChecked(), int(self.count_group.checkedId())
 
 
 class InstrumentPickerDialog(QDialog):

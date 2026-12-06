@@ -30,8 +30,18 @@ def models_dir() -> Path:
 
 def default_projects_dir() -> Path:
     override = os.environ.get("MUSIPARTS_PROJECTS")
+    chosen = ""
+    if not override:
+        try:
+            from musiparts.core import settings
+
+            chosen = settings.get("projects_dir") or ""
+        except Exception:  # noqa: BLE001
+            chosen = ""
     if override:
         d = Path(override)
+    elif chosen:
+        d = Path(chosen)
     else:
         docs = Path.home() / "Documents"
         d = (docs if docs.exists() else Path.home()) / APP_NAME

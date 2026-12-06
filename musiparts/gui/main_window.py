@@ -1,7 +1,8 @@
 """Fenêtre principale : barre latérale, pages, barre de progression des traitements."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QMainWindow, QMessageBox, QProgressBar,
                                QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -58,7 +59,8 @@ class MainWindow(QMainWindow):
         self.nav = QButtonGroup(self)
         self.nav_btns = {}
         for i, (key, txt) in enumerate((("home", "⌂   Importer"), ("tracks", "≋   Pistes"),
-                                        ("scores", "♪   Partitions"), ("journal", "◷   Journal"))):
+                                        ("scores", "♪   Partitions"), ("journal", "◷   Journal"),
+                                        ("settings", "⚙   Paramètres"))):
             b = QPushButton(txt)
             b.setObjectName("Nav")
             b.setCheckable(True)
@@ -78,12 +80,22 @@ class MainWindow(QMainWindow):
         self.tracks = TracksPage(self.tracks_player)
         self.scores = ScoresPage(self.scores_player, self.log, self.run_task)
         self.journal = JournalPage(self.log)
-        for w in (self.home, self.tracks, self.scores, self.journal):
+        from musiparts.gui.settings_page import SettingsPage
+
+        self.settings_page = SettingsPage()
+        self.settings_page.projectsDirChanged.connect(self._projects_dir_changed)
+        self.settings_page.reportRequested.connect(self.report_problem)
+        self.settings_page.shareRequested.connect(self.share_corrections)
+        for w in (self.home, self.tracks, self.scores, self.journal, self.settings_page):
             self.stack.addWidget(w)
         right.addWidget(self.stack, 1)
 
         self.status_bar = QWidget()
-        self.status_bar.setStyleSheet("background:#0b0d12; border-top:1px solid #2a2f3d;")
+        # Sélecteur explicite : sans lui, la bordure s'appliquait aussi aux enfants (le libellé vide du
+        # pourcentage dessinait un petit trait en bas à droite).
+        self.status_bar.setObjectName("StatusBar")
+        self.status_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.status_bar.setStyleSheet("QWidget#StatusBar { background:#0b0d12; border-top:1px solid #2a2f3d; }")
         sb = QHBoxLayout(self.status_bar)
         sb.setContentsMargins(20, 8, 20, 8)
         self.status_msg = label("Prêt", "Dim")
@@ -131,7 +143,25 @@ class MainWindow(QMainWindow):
             self.home.refresh()
         if idx == 3:
             self.journal.refresh()
+        if idx == 4:
+            self.settings_page.refresh()
         self.stack.setCurrentIndex(idx)
+
+    def _projects_dir_changed(self, d: str) -> None:
+        from pathlib import Path
+
+        self.home.projects_root = Path(d)
+        self.home.refresh()
+
+    def report_problem(self) -> None:
+        from musiparts.core.report import issue_url
+
+        QDesktopServices.openUrl(QUrl(issue_url(self.status_msg.text())))
+
+    def share_corrections(self) -> None:
+        from musiparts.gui.share import share_dialog
+
+        share_dialog(self, self.log)
 
     def _update_nav(self) -> None:
         has = self.project is not None and bool(self.project.stems)
@@ -271,6 +301,9 @@ class MainWindow(QMainWindow):
                 proj = Project.create(default_projects_dir(), title.split("/")[-1].split("\\")[-1].rsplit(".", 1)[0])
                 res = import_source(source, proj.source_wav, lambda p, m: progress(p * (0.6 if manual else 0.15), m))
                 proj.title, proj.source = res.title, res.source
+                from musiparts.core.audio import source_quality
+
+                proj.quality_note = source_quality(proj.source_wav)[1]
                 proj.save()
             if manual:
                 detect_instruments(proj, lambda p, m: progress(0.6 + p * 0.4, m))
@@ -307,6 +340,10 @@ class MainWindow(QMainWindow):
 
     def open_project(self, project: Project, page: int = 1) -> None:
         self.project = project
+        if getattr(project, "quality_note", ""):
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(0, lambda: self.status_msg.setText("⚠ " + project.quality_note))
         tracks = {k: project.load_stem(k) for k in project.visible()}
         self.tracks_player.set_tracks(tracks)
         self.tracks.load(project, tracks)

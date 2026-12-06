@@ -37,6 +37,7 @@ class TrParams:
     melodia: bool = True
     grid: int = 4               # subdivisions par temps à la mise en partition (4 = double croche)
     tempo_factor: float = 1.0   # ×2 / ÷2 si le tempo détecté est faux
+    reattack_db: float = 3.0    # creux de niveau qui sépare deux notes répétées (vibrato fort : plus haut)
 
 
 @dataclass
@@ -48,13 +49,18 @@ class InstrumentPreset:
     params: TrParams
 
 
+# Instruments au vibrato ou au trémolo marqués : leurs variations de niveau ne sont pas de nouvelles notes
+VIBRATO = {"flute", "violin", "viola", "strings"}
+
+
 def preset_for(inst_key: str) -> InstrumentPreset:
     i = instruments.get(inst_key)
     if inst_key == "drums":
         params = TrParams(0.3, 0.0, 30, 20, 20000, grid=4)
     else:
         base_thr = {"other": (0.55, 0.35), "vocals": (0.5, 0.3), "bass": (0.45, 0.3)}.get(inst_key, (0.5, 0.3))
-        params = TrParams(base_thr[0], base_thr[1], 110 if i.mono else 90, i.fmin, i.fmax, mono=i.mono)
+        params = TrParams(base_thr[0], base_thr[1], 110 if i.mono else 90, i.fmin, i.fmax, mono=i.mono,
+                          reattack_db=6.0 if inst_key in VIBRATO else 3.0)
     return InstrumentPreset(i.name, i.program, i.clef, i.transpose, params)
 
 
@@ -113,7 +119,9 @@ class Transcription:
         path = project.scores_dir / f"{self.stem}.notes.json"
         path.write_text(json.dumps({"stem": self.stem, "instrument": self.instrument, "params": asdict(self.params),
                                     "notes": [list(map(float, n)) for n in self.notes]}), encoding="utf-8")
-        project.scores[self.stem] = {"notes": len(self.notes), "params": asdict(self.params)}
+        prev = project.scores.get(self.stem, {})
+        project.scores[self.stem] = {**{k: v for k, v in prev.items() if k in ("reviewed", "clean_report", "edited")},
+                                     "notes": len(self.notes), "params": asdict(self.params)}
         project.save()
 
     @classmethod
@@ -134,21 +142,21 @@ def _raw_path(project: Project, stem: str) -> Path:
 
 # ---------------------------------------------------------------------- tempo
 def estimate_tempo(project: Project, log=None) -> tuple[float, float]:
-    import librosa
+    """Tempo, temps et mesures du morceau (voir rhythm.py). Renvoie (tempo, instant du 1er temps)."""
+    from musiparts.core.rhythm import analyze
 
-    y, _ = librosa.load(str(project.source_wav), sr=22050, mono=True)
-    tempo, beats = librosa.beat.beat_track(y=y, sr=22050, units="time")
-    tempo = float(np.atleast_1d(tempo)[0]) or 120.0
-    while tempo < 75:       # les détecteurs trouvent souvent la moitié du vrai tempo
-        tempo *= 2
-    while tempo > 180:
-        tempo /= 2
+    r = analyze(project.source_wav)
+    tempo = r.tempo or 120.0
     # Appris : si l'utilisateur double souvent le tempo détecté, on le fait d'office pour les tempos lents.
-    if log is not None and tempo < 100 and float(log.get_pref("tempo.double", 0.0)) > 0.6:
-        tempo *= 2
-    period = 60.0 / tempo
-    offset = float(beats[0] % period) if len(beats) else 0.0
-    return round(tempo, 1), offset
+    if log is not None and tempo < 100 and float(log.get_pref("tempo.double", 0.0)) > 0.6 and r.beats:
+        from musiparts.core.rhythm import scale_beats
+
+        r.beats, r.downbeat, tempo = scale_beats(r.beats, 2.0), r.downbeat * 2, tempo * 2
+    project.beats = [round(b, 4) for b in r.beats]
+    project.downbeat = r.downbeat
+    if not getattr(project, "time_sig_user", False):
+        project.time_sig = {3: "3/4", 2: "2/4"}.get(r.beats_per_bar, "4/4")
+    return round(tempo, 1), (r.offset if r.beats else 0.0)
 
 
 def learn_tempo_change(log, detected: float, chosen: float) -> None:
@@ -172,6 +180,9 @@ def transcribe(project: Project, stem: str, params: TrParams | None = None,
         project.tempo_detected = project.tempo
         project.save()
     project.scores_dir.mkdir(exist_ok=True)
+    prev = project.scores.get(stem, {})
+    prev.pop("edited", None)
+    prev.pop("clean_report", None)
     if inst == "drums":
         progress(0.2, "Détection des frappes de batterie…")
         notes = transcribe_drums_project(project, stem, params)
@@ -180,10 +191,41 @@ def transcribe(project: Project, stem: str, params: TrParams | None = None,
         raw = run_basic_pitch(project.stem_path(stem))
         np.savez_compressed(_raw_path(project, stem), **raw)
         notes = notes_from_raw(raw, params)
+        from musiparts.core import settings
+
+        if settings.get("auto_clean"):
+            progress(0.85, "Nettoyage automatique de la partition…")
+            notes, report = auto_clean(project, notes, raw, inst, params)
+            project.scores.setdefault(stem, {})["clean_report"] = report
     tr = Transcription(stem, params, notes, inst)
     tr.save(project)
     progress(1.0, f"{len(notes)} notes trouvées")
     return tr
+
+
+def auto_clean(project: Project, notes: list[Note], raw, inst: str, params: TrParams):
+    """Nettoyage automatique (cleanup.py) avec la correction apprise sur ce PC si elle existe."""
+    from musiparts.core.cleanup import clean_notes
+
+    learned = None
+    try:
+        from musiparts.core import learning
+
+        learned = learning.load_model(inst)
+    except Exception:  # noqa: BLE001
+        learned = None
+    return clean_notes(notes, raw, inst, key_sharps=project.key_sharps, mono=params.mono, learned=learned)
+
+
+def transcribe_file(path: Path, inst: str, params: TrParams | None = None, engine: str = "auto",
+                    ) -> list[Note]:
+    """Transcrit un fichier audio (sans projet) : utilisé par le banc d'essai et les moteurs."""
+    params = params or preset_for(inst).params
+    if engine == "basic-pitch":
+        return notes_from_raw(run_basic_pitch(path), params)
+    from musiparts.core import engines
+
+    return engines.transcribe(path, inst, params, engine)
 
 
 _BP_MODEL = None
@@ -208,7 +250,25 @@ def run_basic_pitch(path: Path) -> dict[str, np.ndarray]:
             onnx = onnx.parent / "nmp.onnx"
         _BP_MODEL = Model(onnx)
     out = run_inference(str(path), _BP_MODEL)
-    return {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
+    raw = {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
+    try:
+        raw["rms"] = _rms_frames(path, raw["note"].shape[0])
+    except Exception:  # noqa: BLE001  l'enveloppe sert seulement à la double vérification
+        pass
+    return raw
+
+
+def _rms_frames(path: Path, n_frames: int) -> np.ndarray:
+    """Niveau sonore (dB) aux instants des trames de Basic Pitch."""
+    import librosa
+    from basic_pitch.note_creation import model_frames_to_time
+
+    y, sr = librosa.load(str(path), sr=22050, mono=True)
+    hop = 256
+    rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=hop)[0]
+    t = librosa.frames_to_time(np.arange(len(rms)), sr=sr, hop_length=hop)
+    ft = model_frames_to_time(n_frames)
+    return (20 * np.log10(np.maximum(np.interp(ft, t, rms), 1e-6))).astype(np.float32)
 
 
 def load_raw(project: Project, stem: str) -> dict[str, np.ndarray] | None:
@@ -228,9 +288,81 @@ def notes_from_raw(raw: dict[str, np.ndarray], p: TrParams) -> list[Note]:
                                       include_pitch_bends=False, melodia_trick=p.melodia)
     notes = [(float(s), float(e), int(pitch), int(min(127, max(1, round(a * 127))))) for s, e, pitch, a, *_ in events]
     notes.sort()
-    if p.mono:
+    if p.mono:          # instruments à son tenu (vents, cordes frottées, voix)
+        notes = consolidate(notes, raw, dip_db=p.reattack_db)
         notes = monophonic(notes)
     return notes
+
+
+def refine_onsets(notes: list[Note], raw: dict | None, back: float = 0.16, level: float = 0.2) -> list[Note]:
+    """Attaques lentes (archet, souffle) : le modèle place le début de la note trop tard. On recule le début
+    jusqu'à l'endroit où la note commence vraiment à sonner (sans empiéter sur la note précédente)."""
+    if not notes or not raw or "note" not in raw:
+        return notes
+    from basic_pitch.note_creation import model_frames_to_time
+
+    act = raw["note"]
+    times = model_frames_to_time(act.shape[0])
+    out: list[Note] = []
+    prev_end = 0.0
+    for s0, e0, p, v in notes:
+        col = p - 21
+        s1 = s0
+        if 0 <= col < act.shape[1]:
+            i = int(np.searchsorted(times, s0))
+            lim = int(np.searchsorted(times, max(prev_end, s0 - back)))
+            while i - 1 >= lim and act[i - 1, col] >= level:
+                i -= 1
+            s1 = float(times[i]) if i < len(times) else s0
+        out.append((min(s1, s0), e0, p, v))
+        prev_end = e0
+    return out
+
+
+def consolidate(notes: list[Note], raw: dict | None, gap: float = 0.25, reattack: float = 0.45,
+                dip_db: float = 3.0) -> list[Note]:
+    """Double vérification des notes tenues : une note longue (vibrato, archet, souffle) est souvent coupée
+    en plusieurs morceaux de même hauteur. On les réunit, sauf si le modèle entend une vraie nouvelle
+    attaque à cet endroit (note répétée)."""
+    if not notes:
+        return notes
+    onset = raw.get("onset") if raw else None
+    times = None
+    if onset is not None:
+        from basic_pitch.note_creation import model_frames_to_time
+
+        times = model_frames_to_time(onset.shape[0])
+    by_pitch: dict[int, list] = {}
+    for n in sorted(notes):
+        by_pitch.setdefault(n[2], []).append(n)
+    out: list[Note] = []
+    for pitch, ns in by_pitch.items():
+        cur = ns[0]
+        for n in ns[1:]:
+            if n[0] - cur[1] <= gap:
+                strong = False
+                if times is not None and 0 <= pitch - 21 < onset.shape[1]:
+                    a, b = np.searchsorted(times, [n[0] - 0.03, n[0] + 0.05])
+                    seg = onset[a:max(b, a + 1), pitch - 21]
+                    strong = bool(len(seg)) and float(seg.max()) >= reattack
+                rms = raw.get("rms") if raw else None
+                if strong and rms is not None and times is not None and len(rms) == len(times):
+                    # une vraie attaque répétée s'accompagne d'un creux de niveau juste avant
+                    a, b = np.searchsorted(times, [n[0] - 0.06, n[0] + 0.02])
+                    c, d = np.searchsorted(times, [n[0] - 0.2, n[0] - 0.06])
+                    low = float(rms[a:max(b, a + 1)].min())
+                    e, f = np.searchsorted(times, [n[0], n[0] + 0.12])
+                    dip = float(rms[c:max(d, c + 1)].max()) - low
+                    rise = float(rms[e:max(f, e + 1)].max()) - low
+                    # creux PUIS remontée : une fin de note qui s'éteint n'est pas une nouvelle attaque
+                    strong = dip >= dip_db and rise >= min(dip_db, 4.0)
+                if not strong:
+                    cur = (cur[0], max(cur[1], n[1]), cur[2], max(cur[3], n[3]))
+                    continue
+            out.append(cur)
+            cur = n
+        out.append(cur)
+    return sorted(out)
 
 
 def note_confidence(raw: dict[str, np.ndarray] | None, notes: list[Note]) -> list[float]:
@@ -400,8 +532,28 @@ def learn_from_choice(log, inst: str, error_type: str, chosen: TrParams) -> None
 
 
 # ---------------------------------------------------------------------- mise en partition
-def quantize(notes: list[Note], tempo: float, offset: float, grid: int) -> list[tuple[float, float, int, int]]:
-    """Convertit des secondes en temps (noires), arrondis à la grille."""
+def quantize(notes: list[Note], tempo: float, offset: float, grid: int, bmap=None,
+             ) -> list[tuple[float, float, int, int]]:
+    """Convertit des secondes en temps (noires), arrondis à la grille.
+
+    bmap = (temps détectés, indice du premier temps de mesure, temps par mesure) : les notes sont placées
+    par rapport aux temps réels (tempo variable). Sans bmap : tempo constant, calé sur `offset`."""
+    if bmap and len(bmap[0]) >= 4 and notes:
+        from musiparts.core.rhythm import time_to_beats
+
+        beats, down, bpb = bmap
+        st = time_to_beats(np.array([n[0] for n in notes]), beats, down)
+        en = time_to_beats(np.array([n[1] for n in notes]), beats, down)
+        lo = float(st.min())
+        shift = 0.0 if lo >= -1e-6 else bpb * np.ceil(-lo / bpb)   # levée : on ajoute des mesures devant
+        out = []
+        for (s, e, p, v), a, b in zip(notes, st, en):
+            qs = round((a + shift) * grid) / grid
+            qe = round((b + shift) * grid) / grid
+            if qe <= qs:
+                qe = qs + 1 / grid
+            out.append((max(0.0, qs), qe, p, v))
+        return out
     beat = 60.0 / tempo
     shift = -(offset % beat)
     if notes and min(n[0] for n in notes) + shift < 0:
@@ -416,8 +568,34 @@ def quantize(notes: list[Note], tempo: float, offset: float, grid: int) -> list[
     return out
 
 
+def beat_map(project: Project, params: TrParams):
+    """Carte des temps détectés à utiliser pour ce projet, ou None (tempo constant).
+
+    Elle suit les réglages : ×2 / ÷2 (tempo_factor ou tempo modifié dans ce rapport) ; un tempo saisi
+    à la main avec un autre rapport repasse en tempo constant."""
+    from musiparts.core.rhythm import scale_beats
+
+    beats = list(getattr(project, "beats", []) or [])
+    if len(beats) < 4 or not project.tempo_detected:
+        return None
+    ratio = (project.tempo or project.tempo_detected) / project.tempo_detected * params.tempo_factor
+    for f in (1.0, 2.0, 0.5, 4.0, 0.25):
+        if abs(ratio / f - 1) < 0.03:
+            break
+    else:
+        return None
+    down = int(getattr(project, "downbeat", 0) or 0)
+    if f != 1.0:
+        beats = scale_beats(beats, f)
+        down = int(round(down * f))
+    num = int((project.time_sig or "4/4").split("/")[0])
+    den = int((project.time_sig or "4/4").split("/")[1])
+    bpb = num if den == 4 else max(1, num // 3) if den == 8 and num % 3 == 0 else num
+    return beats, min(max(0, down), len(beats) - 1), bpb
+
+
 def to_midi(notes: list[Note], tempo: float, offset: float, inst: str, params: TrParams, path: Path,
-            quantized: bool = True, time_sig: str = "4/4") -> Path:
+            quantized: bool = True, time_sig: str = "4/4", bmap=None) -> Path:
     import pretty_midi
 
     preset = preset_for(inst)
@@ -427,7 +605,7 @@ def to_midi(notes: list[Note], tempo: float, offset: float, inst: str, params: T
     pm.time_signature_changes.append(pretty_midi.TimeSignature(num, den, 0))
     instr = pretty_midi.Instrument(program=preset.program, is_drum=(inst == "drums"), name=preset.name)
     beat = 60.0 / t
-    src = quantize(notes, t, offset, params.grid) if quantized else [(s / beat, e / beat, p, v) for s, e, p, v in notes]
+    src = quantize(notes, t, offset, params.grid, bmap) if quantized else [(s / beat, e / beat, p, v) for s, e, p, v in notes]
     for s, e, p, v in src:
         instr.notes.append(pretty_midi.Note(velocity=int(v), pitch=int(p), start=s * beat, end=e * beat))
     pm.instruments.append(instr)
@@ -437,13 +615,14 @@ def to_midi(notes: list[Note], tempo: float, offset: float, inst: str, params: T
 
 
 def build_score(notes: list[Note], tempo: float, offset: float, inst: str, params: TrParams, title: str,
-                time_sig: str = "4/4", key_sharps: int | None = None, part_name: str | None = None):
+                time_sig: str = "4/4", key_sharps: int | None = None, part_name: str | None = None,
+                bmap=None):
     """Construit une partition music21 (portées, clé, armure, mesures)."""
     import music21 as m21
 
     preset = preset_for(inst)
     t = tempo * params.tempo_factor
-    q = quantize(notes, t, offset, params.grid)
+    q = quantize(notes, t, offset, params.grid, bmap)
     if preset.transpose and inst != "drums":        # instruments transpositeurs : on écrit la note lue
         q = [(s, e, min(127, p + preset.transpose), v) for s, e, p, v in q]
     name = part_name or preset.name
@@ -534,6 +713,20 @@ def _transpose_sharps(sharps: int, semitones: int) -> int:
     return s - 12 if s > 6 else s
 
 
+def score_time_map(project: Project, tr: Transcription) -> tuple[np.ndarray, np.ndarray]:
+    """(secondes, position en noires) : relie le temps de l'enregistrement à la partition écrite,
+    avec la même mise en mesure que l'export. Sert à la ligne rouge pendant la lecture."""
+    if not tr.notes:
+        return np.zeros(0), np.zeros(0)
+    tempo = (project.tempo or 120.0) * tr.params.tempo_factor
+    q = quantize(tr.notes, tempo, project.beat_offset, tr.params.grid, beat_map(project, tr.params))
+    t = np.array([n[0] for n in tr.notes] + [n[1] for n in tr.notes], dtype=float)
+    b = np.array([x[0] for x in q] + [x[1] for x in q], dtype=float)
+    o = np.argsort(t, kind="stable")
+    t, b = t[o], np.maximum.accumulate(b[o])
+    return t, b
+
+
 def export_score(project: Project, tr: Transcription, out_dir: Path | None = None) -> dict[str, Path]:
     """Écrit MIDI + MusicXML pour une piste. Le PDF est fait par l'interface (rendu Verovio).
 
@@ -550,7 +743,7 @@ def export_score(project: Project, tr: Transcription, out_dir: Path | None = Non
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         midi = to_midi(tr.notes, tempo, project.beat_offset, tr.inst, tr.params, base.with_suffix(".mid"),
-                       time_sig=project.time_sig)
+                       time_sig=project.time_sig, bmap=beat_map(project, tr.params))
     except Exception as exc:  # noqa: BLE001
         raise ScoreError.wrap(exc, "export") from exc
     key = project.key_sharps
@@ -563,7 +756,7 @@ def export_score(project: Project, tr: Transcription, out_dir: Path | None = Non
     for params, k, ts in attempts:
         try:
             score = build_score(tr.notes, tempo, project.beat_offset, tr.inst, params, project.title,
-                                ts, k, label)
+                                ts, k, label, bmap=beat_map(project, params) if ts == project.time_sig else None)
         except Exception as exc:  # noqa: BLE001
             first = first or exc
             continue
