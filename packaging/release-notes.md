@@ -13,7 +13,11 @@ Linux : `MusiParts-1.1.0-Linux-x86_64.tar.gz`, puis lancez `./install-linux.sh`.
   - Il retire les notes parasites, ajoute les notes oubliées, corrige les octaves et la tonalité, et supprime les petits silences inutiles.
   - La flèche **↶** revient en arrière.
 - **Très haute qualité** : un nouveau mode de séparation qui combine deux modèles. Il est plus précis, mais prend environ deux fois plus de temps.
-- **Corrections de pistes réparées** : elles fonctionnent maintenant aussi sur les pistes renommées ou ajoutées (Flûte, Violoncelle…).
+- **Corrections de pistes refaites**, avec des propositions qui s'entendent vraiment :
+  - « Garder seulement les notes de l'instrument » retire les fuites des autres instruments ;
+  - « Récupérer le son manquant » reprend le son de l'instrument dans les autres pistes ;
+  - la séparation renforcée et le filtre anti-fuite sont plus forts ;
+  - les corrections marchent aussi sur les pistes renommées ou ajoutées (Flûte, Violoncelle…).
 - Partitions passe avant Pistes dans le menu, et un morceau s'ouvre directement sur ses partitions.
 
 ### Un problème ?

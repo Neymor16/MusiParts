@@ -60,3 +60,17 @@ def test_clean_summary_text():
     after = [(0.0, 0.5, 60, 90), (2.0, 2.5, 74, 90), (3.0, 3.5, 64, 80)]
     msg = _clean_summary(before, after, (0.0, 4.0))
     assert "1 note(s) parasite(s)" in msg and "1 note(s) oubliée(s)" in msg and "1 note(s) corrigée(s)" in msg
+
+
+def test_harmonic_filter_removes_foreign_note():
+    from musiparts.core.audio import SR
+    from musiparts.core.separator import harmonic_filter
+
+    t = np.arange(2 * SR) / SR
+    a4 = np.sin(2 * np.pi * 440 * t)              # note de l'instrument (la 4)
+    eb = np.sin(2 * np.pi * 311.1 * t)            # fuite : mi bémol 4
+    x = np.stack([a4 + eb] * 2, 1).astype(np.float32) * 0.2
+    y = harmonic_filter(x, [(0.0, 2.0, 69)])
+    spec = np.abs(np.fft.rfft(y[SR // 2: 3 * SR // 2, 0]))
+    f = np.fft.rfftfreq(SR, 1 / SR)
+    assert spec[np.argmin(abs(f - 440))] > 30 * spec[np.argmin(abs(f - 311.1))]

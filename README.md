@@ -21,9 +21,13 @@ Les utilisateurs n'ont **rien à installer** : l'installeur contient tout (Pytho
   La flèche **↶** revient en arrière.
 - **Très haute qualité** : troisième mode de séparation, deux modèles (BS-RoFormer et HT-Demucs) combinés.
   Environ deux fois plus long que la Haute qualité.
-- **Corrections de pistes réparées** pour les pistes renommées ou créées en plus (Flûte, Violoncelle,
-  pistes divisées) : « Recalcul avec un autre modèle » et « Recalcul plus précis » ne donnaient aucune
-  proposition sur ces pistes.
+- **Corrections de pistes refaites** (« Signaler une erreur » sur une piste) :
+  - *Garder seulement les notes de l'instrument* : tout ce qui n'est pas à la hauteur des notes jouées (ou de
+    leurs harmoniques) est retiré. Sur un test avec fuite de piano dans une flûte : 7,5 → 24,7 dB de propreté ;
+  - *Récupérer le son manquant* : reprend dans les autres pistes le son aux hauteurs de l'instrument
+    (4,4 → 16,9 dB sur un test) ;
+  - *Séparation renforcée* et filtre anti-fuite plus fort ;
+  - elles fonctionnent aussi sur les pistes renommées ou créées en plus (Flûte, Violoncelle, pistes divisées).
 - Menu : **Partitions** passe avant **Pistes**, et un morceau s'ouvre directement sur ses partitions.
 - La partition n'est plus nettoyée automatiquement à la transcription : c'est vous qui choisissez, avec le Nettoyeur.
 

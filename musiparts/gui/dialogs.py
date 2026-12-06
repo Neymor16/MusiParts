@@ -197,7 +197,7 @@ class SeparationFlagDialog(_FlagDialogBase):
         strategies = self.log.ranked_strategies(self.stem, err, STRATEGIES_FOR_ERROR[err])
         key = f"antileak.{self.stem}.{related}"
         s = float(self.log.get_pref(key, 1.0))
-        strengths = (round(s, 2), round(s * 2.5, 2))
+        strengths = (round(s * 2, 2), round(s * 8, 2))     # deux forces nettement différentes à l'écoute
         self.flag_id = self.log.add_separation_flag(
             project=self.project.title, stem=self.stem, start=self.start, end=self.end, error_type=err,
             related_stem=related or "", comment=self.comment.text(), model=self.project.stems[self.stem].model,
