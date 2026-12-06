@@ -1,0 +1,21 @@
+name: "🎼 Partager mes corrections"
+description: Envoyer ses corrections vérifiées pour réentraîner les modèles de la prochaine version
+labels: ["corrections"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dans le logiciel : **Paramètres → « Envoyer mes corrections… »** crée le fichier .zip et ouvre cette page.
+        Le fichier contient seulement des mesures sur les notes corrigées : ni audio, ni titre, ni nom.
+  - type: textarea
+    id: zip
+    attributes:
+      label: Fichier des corrections
+      description: Glissez ici le fichier musiparts-corrections-….zip
+    validations:
+      required: true
+  - type: textarea
+    id: note
+    attributes:
+      label: Remarques (facultatif)
+      description: Style de musique, instruments, ce qui marchait mal avant correction…

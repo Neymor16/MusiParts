@@ -5,3 +5,7 @@ venv/
 build/
 dist/
 *.spec.bak
+*.egg-info/
+.pytest_cache/
+packaging/sounds/*.sf2
+packaging/models/*.ckpt

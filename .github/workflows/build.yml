@@ -1,0 +1,156 @@
+name: Construire MusiParts
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publier:
+        description: "Publier une Release publique (tag v<version> créé sur ce commit)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Dépendances
+        run: |
+          sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libva2 libva-drm2 libva-x11-2 libvdpau1 libpulse0 libasound2
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt pytest
+          pip install basic-pitch==0.4.0 --no-deps
+          pip install tinysoundfont==0.3.7 --no-deps
+          pip install beat-this==1.1.0 rotary-embedding-torch==0.8.9 --no-deps
+          pip install soxr einops
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -q tests
+
+  build:
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: ubuntu-22.04
+            name: Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Bibliothèques système (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libva2 libva-drm2 libva-x11-2 libvdpau1 libpulse0 libasound2
+      - name: Dépendances Python
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Windows : carte graphique AMD / Intel / NVIDIA via DirectML (torch-directml exige torch 2.4.1)
+            pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+            pip install torch-directml==0.2.5.dev240914
+          else
+            pip install torch --index-url https://download.pytorch.org/whl/cpu
+          fi
+          pip install -r requirements.txt -r requirements-build.txt
+          pip install basic-pitch==0.4.0 --no-deps
+          # sons des instruments pour le lecteur de partition (sans pyaudio : MusiParts joue le son lui-même)
+          pip install tinysoundfont==0.3.7 --no-deps
+          # détection des temps et des mesures (Beat This!, MIT) ; torchaudio est remplacé par musiparts._shims
+          pip install beat-this==1.1.0 rotary-embedding-torch==0.8.9 --no-deps
+          pip install soxr einops
+          python -c "import torch; print('torch', torch.__version__)"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python -c "import torch_directml as d; print('DirectML', d.device_count(), [d.device_name(i) for i in range(d.device_count())])" || true
+          fi
+      - name: Banque de sons (GeneralUser GS, licence libre)
+        shell: bash
+        run: |
+          mkdir -p packaging/sounds
+          curl -fL --retry 4 -o packaging/sounds/GeneralUser-GS.sf2 \
+            https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2
+          ls -l packaging/sounds
+      - name: Modèle de détection des temps (Beat This!, licence MIT)
+        shell: bash
+        run: |
+          mkdir -p packaging/models
+          curl -fL --retry 4 -o packaging/models/beat_this_final0.ckpt \
+            https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt || echo "indisponible : librosa sera utilisé"
+          ls -l packaging/models
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          V=$(python -c "import musiparts; print(musiparts.__version__)")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - name: PyInstaller
+        run: pyinstaller packaging/musiparts.spec --noconfirm --clean
+      - name: Vérification de l'application construite
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./dist/MusiParts/musiparts-cli.exe selftest
+            # DirectML sur le rendu logiciel de Windows (pas de vraie carte graphique sur GitHub) :
+            # vérifie que le calcul passe par DirectML, ou retombe proprement sur le processeur
+            MUSIPARTS_DML_ANY=1 ./dist/MusiParts/musiparts-cli.exe selftest --separation
+          else
+            ./dist/MusiParts/musiparts-cli selftest --separation
+          fi
+      - name: Installeur Windows (Inno Setup)
+        if: runner.os == 'Windows'
+        env:
+          MUSIPARTS_VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\installer.iss
+      - name: Archive portable (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist\MusiParts -DestinationPath "dist\MusiParts-${{ steps.v.outputs.version }}-Windows-portable.zip"
+      - name: Archive Linux
+        if: runner.os == 'Linux'
+        run: |
+          cp packaging/icon.png packaging/musiparts.desktop packaging/install-linux.sh dist/
+          tar -C dist -czf "dist/MusiParts-${{ steps.v.outputs.version }}-Linux-x86_64.tar.gz" MusiParts icon.png musiparts.desktop install-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusiParts-${{ matrix.name }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.tar.gz
+          retention-days: 14
+      - name: Publier la version
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publier)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: MusiParts ${{ steps.v.outputs.version }}
+          body_path: packaging/release-notes.md
+          prerelease: ${{ contains(steps.v.outputs.version, '-') }}
+          make_latest: true
+          files: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.tar.gz
