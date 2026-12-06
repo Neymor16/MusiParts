@@ -13,8 +13,9 @@ def ensure_torchaudio() -> None:
         return
     except Exception:  # noqa: BLE001
         pass
-    import importlib
+    # imports écrits en clair : PyInstaller doit les voir pour les embarquer dans l'application
+    from musiparts._shims import torchaudio as mod
+    from musiparts._shims.torchaudio import transforms
 
-    mod = importlib.import_module("musiparts._shims.torchaudio")
     sys.modules["torchaudio"] = mod
-    sys.modules["torchaudio.transforms"] = importlib.import_module("musiparts._shims.torchaudio.transforms")
+    sys.modules["torchaudio.transforms"] = transforms
