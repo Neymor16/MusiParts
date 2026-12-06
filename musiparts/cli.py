@@ -23,7 +23,7 @@ def main(argv: list[str]) -> int:
 
     s = sub.add_parser("separer", help="importer un morceau et séparer ses pistes")
     s.add_argument("source", help="fichier audio ou lien")
-    s.add_argument("--mode", choices=["fast", "quality"], default="fast")
+    s.add_argument("--mode", choices=["fast", "quality", "max"], default="fast")
     s.add_argument("--dossier", type=Path, help="dossier des projets")
     s.add_argument("--transcrire", action="store_true", help="transcrire aussi chaque piste")
     s.add_argument("--instruments", help="mode manuel : instruments présents, séparés par des virgules "

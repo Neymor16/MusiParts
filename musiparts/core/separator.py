@@ -36,6 +36,7 @@ MIN_PRESENCE = 0.10   # une piste jouée moins de 10 % du morceau rejoint « Aut
 MODES = {
     "fast": ("Rapide", "Résultat en quelques minutes"),
     "quality": ("Haute qualité", "Pistes plus nettes, calcul plus long"),
+    "max": ("Très haute qualité", "Deux modèles combinés, le plus précis (≈ 2× plus long)"),
 }
 
 STRATEGIES = {
@@ -43,14 +44,17 @@ STRATEGIES = {
     "alt_model": "Recalcul avec un autre modèle",
     "precise": "Recalcul plus précis (plus lent)",
     "smooth": "Lissage des artefacts",
+    "harmonic": "Garder seulement les notes de l'instrument",
+    "sharp": "Séparation renforcée",
+    "recover": "Récupérer le son manquant",
     "move": "Déplacer vers la bonne piste",
 }
 
 STRATEGIES_FOR_ERROR = {
-    "leak": ["antileak", "alt_model", "precise"],
-    "wrong_instrument": ["move", "antileak"],
-    "missing": ["alt_model", "precise"],
-    "artifacts": ["smooth", "alt_model", "precise"],
+    "leak": ["harmonic", "sharp", "antileak", "alt_model"],
+    "wrong_instrument": ["move", "harmonic", "sharp"],
+    "missing": ["recover", "alt_model", "precise"],
+    "artifacts": ["smooth", "harmonic", "alt_model"],
 }
 
 _STEM_RE = re.compile(r"\(([^)]+)\)")
@@ -442,10 +446,11 @@ class SeparationEngine:
             models: dict[str, str] = {}
             inst_of: dict[str, str] = {}
             src = project.source_wav
-            main = MODEL_SW if mode == "quality" else MODEL_6S
-            label = "BS-RoFormer 6 pistes" if mode == "quality" else "HT-Demucs 6 pistes"
+            main = MODEL_SW if mode in ("quality", "max") else MODEL_6S
+            label = "BS-RoFormer 6 pistes" if main == MODEL_SW else "HT-Demucs 6 pistes"
+            mid = 0.40 if mode == "max" else 0.62
             progress(0.03, f"Séparation ({label})… le premier lancement télécharge le modèle")
-            six = self.run_model(main, src, work / "six", progress=progress, lo=0.03, hi=0.62)
+            six = self.run_model(main, src, work / "six", progress=progress, lo=0.03, hi=mid)
             for k, p in six.items():
                 stems[k] = audio.load(p)
                 models[k] = main
@@ -453,6 +458,16 @@ class SeparationEngine:
             n = len(mix)
             for k in list(stems):
                 stems[k] = _fit_length(stems[k], n)
+            if mode == "max":
+                # Très haute qualité : un second modèle d'une autre famille, puis moyenne pondérée des deux
+                # (les erreurs des deux modèles ne sont pas les mêmes : la moyenne en efface une partie)
+                check_cancel()
+                progress(mid, "Très haute qualité : second modèle (HT-Demucs, 4 passes)…")
+                try:
+                    alt = self.run_model(MODEL_6S, src, work / "alt", shifts=4, progress=progress, lo=mid, hi=0.62)
+                    stems = ensemble_stems(stems, {k: _fit_length(audio.load(p), n) for k, p in alt.items()})
+                except Exception as exc:  # noqa: BLE001  le second modèle est un plus
+                    log.warning("Second modèle impossible : %s", exc)
             stems.setdefault("other", np.zeros((n, 2), dtype=np.float32))
             sel = set(selected or [])
 
@@ -699,7 +714,8 @@ class SeparationEngine:
             raise ValueError("La zone sélectionnée est trop courte (minimum 0,1 s).")
         cur = {k: project.load_stem(k) for k in project.visible()}
         out: list[Candidate] = []
-        jobs = [(st, k) for st in strategies for k in (antileak_strengths if st == "antileak" else (1.0,))]
+        jobs = [(st, k) for st in strategies
+                for k in (antileak_strengths if st == "antileak" else (1.0, 0.5) if st == "harmonic" else (1.0,))]
         total = max(1, len(jobs))
         for i, (strat, strength) in enumerate(jobs):
             progress(i / total, f"Calcul : {STRATEGIES.get(strat, strat)}…")
@@ -729,6 +745,50 @@ class SeparationEngine:
             seg = cur[stem][s:e]
             return Candidate(strat, f"Déplacer ce passage vers {stem_label(related)}", s, e,
                              {stem: np.zeros_like(seg), related: cur[related][s:e] + seg}, {"related": related})
+        if strat == "harmonic":
+            if project.stems.get(stem) and project.stems[stem].inst == "drums":
+                return None
+            f0 = self._segment_pitches(project, stem, cur[stem], s, e)
+            if not f0:
+                return None
+            keep = harmonic_filter(cur[stem][s:e], f0, floor=0.0 if strength >= 1 else 0.12)
+            removed = cur[stem][s:e] - keep
+            dest = related if related and related in cur and related != stem else (
+                "other" if "other" in cur and stem != "other" else None)
+            changes = {stem: keep}
+            if dest:
+                changes[dest] = cur[dest][s:e] + removed
+            force = "strict" if strength >= 1 else "doux"
+            return Candidate(strat, f"{STRATEGIES[strat]}, {force} (le reste part vers "
+                             f"{(stem_label(dest) if dest else 'la poubelle').lower()})", s, e, changes, {})
+        if strat == "sharp":
+            others = [k for k in cur if k != stem]
+            if not others:
+                return None
+            segs = {k: cur[k][s:e] for k in cur}
+            new = sharp_separation(segs, power=3.0)
+            label = f"{STRATEGIES[strat]} (chaque son est rendu à la piste où il est le plus fort)"
+            return Candidate(strat, label, s, e, {k: new[k] for k in new
+                                                  if np.abs(new[k] - segs[k]).mean() > 1e-6}, {})
+        if strat == "recover":
+            if project.stems.get(stem) and project.stems[stem].inst == "drums":
+                return None
+            f0 = self._segment_pitches(project, stem, cur[stem], s, e)
+            if not f0:
+                return None
+            pool = mix[s:e] - sum(cur[k][s:e] for k in cur)          # son que personne n'a gardé
+            donors = [k for k in cur if k != stem and k in ("other",) + ((related,) if related else ())]
+            for k in donors:
+                pool = pool + cur[k][s:e]
+            got = harmonic_filter(pool, f0, floor=0.0)
+            changes = {stem: cur[stem][s:e] + got}
+            if donors:
+                # ce qui est pris aux pistes voisines leur est retiré à proportion de leur part dans le réservoir
+                tot = np.abs(pool) + 1e-9
+                for k in donors:
+                    changes[k] = cur[k][s:e] - got * (np.abs(cur[k][s:e]) / tot)
+            return Candidate(strat, f"{STRATEGIES[strat]} (aux hauteurs jouées par l'instrument)", s, e,
+                             changes, {})
         if strat == "smooth":
             return Candidate(strat, STRATEGIES[strat], s, e,
                              {stem: smooth_mask(cur[stem][s:e], mix[s:e])}, {})
@@ -737,7 +797,14 @@ class SeparationEngine:
             seg = self._run_on_region(model, mix, s, e, shifts)
             new = seg.get(stem)
             if new is None:
-                return None
+                # piste sans sortie de modèle à son nom (Flûte, Violoncelle, piste divisée…) : on reprend la
+                # sortie d'où elle vient et on y applique la part de cette piste (masque spectral)
+                origin = _origin_of(project, stem)
+                if origin not in seg:
+                    return None
+                sib = [k for k in cur if _origin_of(project, k) == origin]
+                total = sum(cur[k][s:e] for k in sib)
+                new = transfer_share(cur[stem][s:e], total, seg[origin])
             diff = new - cur[stem][s:e]
             # La différence est rendue à « Autres » (ou retirée) pour que le mélange reste identique.
             changes = {stem: new}
@@ -748,8 +815,37 @@ class SeparationEngine:
             return Candidate(strat, label, s, e, changes, {"model": model, "shifts": shifts})
         return None
 
+    def _segment_pitches(self, project: Project, stem: str, data: np.ndarray, s: int, e: int):
+        """Notes jouées par la piste dans la zone (partition existante, sinon analyse rapide)."""
+        from musiparts.core.transcriber import Transcription, preset_for, transcribe_file
+
+        a, b = s / SR, e / SR
+        tr = None
+        try:
+            tr = Transcription.load(project, stem)
+        except Exception:  # noqa: BLE001
+            pass
+        if tr and tr.notes:
+            notes = [(max(n[0], a) - a, min(n[1], b) - a, int(n[2])) for n in tr.notes if n[1] > a and n[0] < b]
+            if notes:
+                return notes
+        work = Path(tempfile.mkdtemp(prefix="musiparts_f0_"))
+        try:
+            wav = audio.save(work / "seg.wav", data[s:e])
+            inst = project.stems[stem].inst if stem in project.stems else "other"
+            return [(n[0], n[1], int(n[2])) for n in transcribe_file(wav, inst or "other", engine="basic-pitch")]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Analyse des notes impossible : %s", exc)
+            return []
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
     def _alt_model_for(self, project: Project, stem: str, strat: str) -> tuple[str, int]:
         current = project.stems[stem].model if stem in project.stems else MODEL_6S
+        if stem not in _MODEL_KEYS:          # piste issue d'« Autres » ou d'une extraction : modèles 6 pistes
+            if strat == "precise":
+                return MODEL_6S, 4
+            return (MODEL_6S, 2) if current in (MODEL_SW, MODEL_WOODWINDS) else (MODEL_SW, 1)
         if current == MODEL_SW:
             return (MODEL_6S, 4) if strat == "alt_model" else (MODEL_SW, 1)
         if strat == "precise":
@@ -775,6 +871,48 @@ class SeparationEngine:
             return out
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+
+_MODEL_KEYS = {"vocals", "drums", "bass", "guitar", "piano", "other"}
+# poids du modèle principal (BS-RoFormer, le plus propre) dans la Très haute qualité. Le même poids pour
+# toutes les pistes : la somme des pistes reste exactement celle du morceau
+ENSEMBLE_W = 0.6
+
+
+def ensemble_stems(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Moyenne pondérée de deux séparations (mêmes pistes). La somme des pistes reste celle du morceau."""
+    out = dict(a)
+    for k, x in a.items():
+        y = b.get(k)
+        if y is not None and len(y) == len(x):
+            out[k] = (ENSEMBLE_W * x + (1 - ENSEMBLE_W) * y).astype(np.float32)
+    return out
+
+
+def _origin_of(project: Project, key: str) -> str:
+    """Sortie du modèle de séparation d'où vient la piste (pour les recalculs de zone)."""
+    from musiparts.core import instruments as I
+
+    if key in _MODEL_KEYS:
+        return key
+    st = project.stems.get(key)
+    inst = st.inst if st else ""
+    return inst if inst in I.MODEL_SOURCES else "other"
+
+
+def transfer_share(part: np.ndarray, total: np.ndarray, new_total: np.ndarray) -> np.ndarray:
+    """Part de `part` dans `total` (masque spectral), appliquée à la nouvelle version `new_total`."""
+    import librosa
+
+    n = len(part)
+    out = np.zeros_like(part)
+    for c in range(part.shape[1]):
+        P = librosa.stft(part[:, c], n_fft=2048, hop_length=512)
+        T = librosa.stft(total[:, c], n_fft=2048, hop_length=512)
+        N = librosa.stft(new_total[:, c], n_fft=2048, hop_length=512)
+        m = np.clip(np.abs(P) / (np.abs(T) + 1e-8), 0.0, 1.0)
+        out[:, c] = librosa.istft(N * m, hop_length=512, length=n)
+    return out.astype(np.float32)
 
 
 def tag_audio(data: np.ndarray) -> dict[str, float]:
@@ -915,6 +1053,57 @@ def antileak(target: np.ndarray, leak: np.ndarray, strength: float = 1.0) -> tup
     new_t = _istft(T * mask, n)
     moved = target - new_t
     return new_t, leak + moved
+
+
+def harmonic_filter(x: np.ndarray, notes: list, floor: float = 0.0, n_harm: int = 40,
+                    width_cents: float = 45.0) -> np.ndarray:
+    """Ne garde que l'énergie aux harmoniques des notes jouées (masque en peigne qui suit les notes).
+
+    C'est ce qui retire le mieux une fuite d'un autre instrument dans une piste mélodique : tout ce qui
+    n'est pas à la hauteur d'une note de l'instrument (ou de ses harmoniques) disparaît."""
+    import librosa
+    from scipy.ndimage import maximum_filter1d, uniform_filter1d
+
+    n = len(x)
+    nfft, hop = 4096, 512
+    freqs = np.fft.rfftfreq(nfft, 1 / SR)
+    out = np.zeros_like(x)
+    specs = [librosa.stft(x[:, c], n_fft=nfft, hop_length=hop) for c in range(x.shape[1])]
+    T = specs[0].shape[1]
+    times = librosa.frames_to_time(np.arange(T), sr=SR, hop_length=hop, n_fft=nfft)
+    M = np.full((len(freqs), T), floor, dtype=np.float32)
+    ratio = 2 ** (width_cents / 1200)
+    df = freqs[1]
+    for s0, e0, p in notes:
+        f0 = 440.0 * 2 ** ((p - 69) / 12)
+        cols = (times >= s0 - 0.03) & (times <= e0 + 0.08)
+        if not cols.any():
+            continue
+        col_mask = np.zeros(len(freqs), dtype=np.float32)
+        for h in range(1, n_harm + 1):
+            fh = f0 * h
+            if fh > 16000:
+                break
+            lo, hi = fh / ratio - df, fh * ratio + df
+            col_mask[(freqs >= lo) & (freqs <= hi)] = 1.0
+        M[:, cols] = np.maximum(M[:, cols], col_mask[:, None])
+    M = uniform_filter1d(maximum_filter1d(M, 3, axis=0), 3, axis=0)       # bords doux
+    M = uniform_filter1d(M, 3, axis=1)
+    for c, S in enumerate(specs):
+        out[:, c] = librosa.istft(S * M, hop_length=hop, length=n)
+    return out.astype(np.float32)
+
+
+def sharp_separation(segs: dict[str, np.ndarray], power: float = 3.0) -> dict[str, np.ndarray]:
+    """Réattribue chaque point temps-fréquence à la piste où il est le plus fort (masque de Wiener
+    « durci »). La somme des pistes ne change pas."""
+    keys = list(segs)
+    n = len(segs[keys[0]])
+    S = {k: _stft(v) for k, v in segs.items()}
+    total = sum(S.values())
+    w = {k: np.abs(S[k]) ** power for k in keys}
+    den = sum(w.values()) + 1e-12
+    return {k: _istft(total * (w[k] / den), n) for k in keys}
 
 
 def smooth_mask(stem: np.ndarray, mix: np.ndarray) -> np.ndarray:

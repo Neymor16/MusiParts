@@ -258,7 +258,7 @@ class TracksPage(QWidget):
         self.project = project
         self.title.setText(project.title)
         base, _, manual = project.mode.partition("+")
-        mode = {"fast": "Rapide", "quality": "Haute qualité"}.get(base, base)
+        mode = {"fast": "Rapide", "quality": "Haute qualité", "max": "Très haute qualité"}.get(base, base)
         if manual:
             mode += ", instruments choisis"
         sub = f"{len(project.visible())} pistes  ·  {mode}"

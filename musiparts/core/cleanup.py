@@ -67,12 +67,14 @@ def estimate_key(notes: list[Note]) -> int | None:
 
 
 def clean_notes(notes: list[Note], raw: dict | None, inst: str, key_sharps: int | None = None,
-                mono: bool = False, learned=None, rules: set | None = None) -> tuple[list[Note], dict]:
+                mono: bool = False, learned=None, rules: set | None = None, beat: float = 0.5
+                ) -> tuple[list[Note], dict]:
     import os
 
     rules = rules or set((os.environ.get("MUSIPARTS_CLEAN_RULES") or
-                          "tessiture,octave,fantome,oubliee,tonalite").split(","))
-    report = {"tessiture": 0, "octave": 0, "fantome": 0, "oubliee": 0, "tonalite": 0, "appris": 0}
+                          "tessiture,octave,fantome,oubliee,tonalite,silences").split(","))
+    report = {"tessiture": 0, "octave": 0, "fantome": 0, "oubliee": 0, "tonalite": 0, "appris": 0,
+              "silences": 0}
     if not notes or raw is None or "note" not in raw or inst == "drums":
         return list(notes), report
     lo, hi = midi_range(inst)
@@ -84,7 +86,7 @@ def clean_notes(notes: list[Note], raw: dict | None, inst: str, key_sharps: int 
         if "tessiture" in rules and (p < lo - 1 or p > hi + 1):
             moved = False
             for q in (p + 12, p - 12, p + 24, p - 24):
-                if lo <= q <= hi and support(raw, s, e, q) >= 0.6 * sup:
+                if lo <= q <= hi and support(raw, s, e, q) >= max(0.6 * sup, 0.2):
                     out.append((s, e, q, v))
                     report["tessiture"] += 1
                     moved = True
@@ -167,11 +169,27 @@ def clean_notes(notes: list[Note], raw: dict | None, inst: str, key_sharps: int 
         from musiparts.core.transcriber import monophonic
 
         out = monophonic(out)
+    # 7. mise au propre du rythme : un trou plus court qu'une double croche entre deux notes est un
+    #    défaut d'analyse (il s'écrirait comme un petit silence parasite) : la note est prolongée
+    if "silences" in rules and out:
+        gap_max = max(0.04, beat / 4)
+        starts = sorted({n[0] for n in out})
+        tidy = []
+        for s, e, p, v in out:
+            k = np.searchsorted(starts, e - 1e-6)
+            nxt = starts[k] if k < len(starts) else None
+            if nxt is not None and 0.0 < nxt - e < gap_max:
+                tidy.append((s, nxt, p, v))
+                report["silences"] += 1
+            else:
+                tidy.append((s, e, p, v))
+        out = tidy
     return out, report
 
 
 def describe(report: dict) -> str:
     names = {"tessiture": "hors tessiture", "octave": "octave", "fantome": "notes parasites",
-             "oubliee": "notes oubliées", "tonalite": "tonalité", "appris": "corrections apprises"}
+             "oubliee": "notes oubliées", "tonalite": "tonalité", "appris": "corrections apprises",
+             "silences": "silences parasites"}
     parts = [f"{v} {names[k]}" for k, v in report.items() if v]
     return ", ".join(parts) if parts else "rien à corriger"

@@ -26,12 +26,41 @@ NOTES_KEY = "__notes__"
 
 
 class ScorePageView(QSvgWidget):
-    """Une page de partition, avec la ligne rouge de lecture par-dessus."""
+    """Une page de partition, avec la ligne rouge de lecture et la zone sélectionnée par-dessus.
+
+    Clic maintenu puis glisser : sélectionne un passage (signaux en fraction de la page)."""
+
+    pressed = Signal(object, float, float)
+    dragged = Signal(object, float, float)
+    released = Signal(object, float, float)
 
     def __init__(self, svg: str, parent=None):
         super().__init__(parent)
         self.load(QByteArray(svg.encode("utf-8")))
         self.line = None            # (x, haut, bas) en fraction de la page
+        self.sel_rects: list = []   # [(x0, x1, haut, bas)] en fraction de la page
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def set_sel(self, rects: list) -> None:
+        if rects != self.sel_rects:
+            self.sel_rects = rects
+            self.update()
+
+    def _frac(self, ev):
+        pos = ev.position()
+        return pos.x() / max(1, self.width()), pos.y() / max(1, self.height())
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.pressed.emit(self, *self._frac(ev))
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if ev.buttons() & Qt.MouseButton.LeftButton:
+            self.dragged.emit(self, *self._frac(ev))
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.released.emit(self, *self._frac(ev))
 
     def set_line(self, line) -> None:
         if line != self.line:
@@ -40,10 +69,21 @@ class ScorePageView(QSvgWidget):
 
     def paintEvent(self, ev) -> None:  # noqa: N802
         super().paintEvent(ev)
-        if not self.line:
+        if not self.line and not self.sel_rects:
             return
+        from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor, QPainter, QPen
 
+        W, H = self.width(), self.height()
+        if self.sel_rects:
+            p = QPainter(self)
+            p.setPen(QPen(QColor(124, 92, 255, 200), 1.2))
+            p.setBrush(QColor(124, 92, 255, 55))
+            for x0, x1, top, bot in self.sel_rects:
+                p.drawRoundedRect(QRectF(x0 * W, top * H, (x1 - x0) * W, (bot - top) * H), 4, 4)
+            p.end()
+        if not self.line:
+            return
         x, top, bot = self.line
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -51,6 +91,28 @@ class ScorePageView(QSvgWidget):
         X = x * self.width()
         p.drawLine(int(X), int(top * self.height()), int(X), int(bot * self.height()))
         p.end()
+
+
+def _clean_summary(before: list, after: list, zone) -> str:
+    """Résumé lisible de ce que le Nettoyeur a changé."""
+    b, a = set(before), set(after)
+    gone, new = b - a, a - b
+    moved = 0
+    for n in list(new):          # même attaque : note corrigée (hauteur ou durée), pas ajoutée
+        twin = next((o for o in gone if abs(o[0] - n[0]) < 1e-6), None)
+        if twin is not None:
+            gone.discard(twin)
+            new.discard(n)
+            moved += 1
+    parts = []
+    if gone:
+        parts.append(f"{len(gone)} note(s) parasite(s) retirée(s)")
+    if new:
+        parts.append(f"{len(new)} note(s) oubliée(s) ajoutée(s)")
+    if moved:
+        parts.append(f"{moved} note(s) corrigée(s)")
+    where = "passage nettoyé" if zone else "partition nettoyée"
+    return f"{where} : " + (", ".join(parts) if parts else "rien à corriger") + "  (↶ pour revenir en arrière)"
 
 
 def _dot_icon(color: str):
@@ -190,19 +252,22 @@ class ScoresPage(QWidget):
         self.hear_notes.setToolTip("La partition jouée avec le son de l'instrument")
         self.hear_notes.setChecked(True)
         self.hear_notes.toggled.connect(self._audible)
-        from musiparts.core import settings as _settings
-
-        self.clean_box = QCheckBox("Nettoyage automatique")
-        self.clean_box.setToolTip("Compare la partition à l'enregistrement et corrige les principales erreurs :\n"
-                                  "notes parasites, notes oubliées, erreurs d'octave, notes hors tessiture\n"
-                                  "ou hors tonalité. Annulable (Ctrl+Z).")
-        self.clean_box.setChecked(bool(_settings.get("auto_clean")))
-        self.clean_box.toggled.connect(self._toggle_clean)
-        self._clean_undo = None          # (notes avant, notes après) du dernier nettoyage
-        self.flag_btn = QPushButton("Signaler une erreur")
+        self.clean_btn = QPushButton("🧹  Nettoyeur")
+        self.clean_btn.setObjectName("Primary")
+        self.clean_btn.setToolTip("Compare la partition à l'enregistrement et la met au propre : notes parasites,\n"
+                                  "notes oubliées, octaves, tonalité, petits silences inutiles.\n"
+                                  "Agit sur le passage sélectionné (clic maintenu sur la partition),\n"
+                                  "ou sur toute la partition si rien n'est sélectionné.")
+        self.clean_btn.clicked.connect(self._clean)
+        self.back_btn = QPushButton("↶")
+        self.back_btn.setToolTip("Revenir en arrière (annule la dernière modification, Ctrl+Z)")
+        self.back_btn.setEnabled(False)
+        self.clean_msg = label("", "Small")
+        self.clean_msg.setWordWrap(True)
+        self.flag_btn = QPushButton("⚑  Signaler")
         self.flag_btn.setObjectName("Flag")
         self.flag_btn.setEnabled(False)
-        self.flag_btn.setToolTip("Sélectionnez d'abord un passage dans l'onglet « Modifier les notes »")
+        self.flag_btn.setToolTip("Signaler une erreur sur le passage sélectionné (clic maintenu sur la partition)")
         self.flag_btn.clicked.connect(self._flag)
         bar.addWidget(self.play_btn)
         bar.addWidget(self.time)
@@ -210,11 +275,16 @@ class ScoresPage(QWidget):
         bar.addWidget(label("Écouter", "Dim"))
         bar.addWidget(self.hear_track)
         bar.addWidget(self.hear_notes)
-        bar.addSpacing(14)
-        bar.addWidget(self.clean_box)
         bar.addStretch(1)
+        bar.addWidget(self.clean_btn)
+        bar.addWidget(self.back_btn)
+        bar.addSpacing(6)
         bar.addWidget(self.flag_btn)
+        for btn, longest in ((self.clean_btn, "🧹  Nettoyer la zone"), (self.flag_btn, "⚑  Signaler")):
+            btn.setMinimumWidth(btn.fontMetrics().horizontalAdvance(longest) + 44)
         main.addLayout(bar)
+        main.addWidget(self.clean_msg)
+        self.clean_msg.setVisible(False)
 
         self.tabs = QTabWidget()
         # onglet partition
@@ -285,6 +355,7 @@ class ScoresPage(QWidget):
         self.roll.noteSelected.connect(self._on_note_selected)
         self.roll.historyChanged.connect(self._on_history)
         self.undo_btn.clicked.connect(self.roll.undo)
+        self.back_btn.clicked.connect(self.roll.undo)
         self.redo_btn.clicked.connect(self.roll.redo)
         self.del_btn.clicked.connect(self.roll.delete_selected)
         self.oct_down.clicked.connect(lambda: self.roll.transpose_selected(-12))
@@ -383,7 +454,9 @@ class ScoresPage(QWidget):
         if not cur or not self.project:
             return
         self.player.stop()
-        self._clean_undo = None
+        self.clean_msg.setVisible(False)
+        self._sel = (0.0, 0.0)
+        self.roll.sel = None
         self.stem = cur.data(Qt.ItemDataRole.UserRole)
         st = self.project.stems[self.stem]
         name = preset_for(st.inst).name
@@ -515,10 +588,15 @@ class ScoresPage(QWidget):
             self.score_lay.addWidget(note)
         for svg in svgs:
             w = ScorePageView(svg)
+            w.pressed.connect(self._page_pressed)
+            w.dragged.connect(self._page_dragged)
+            w.released.connect(self._page_released)
             w.setFixedSize(width, int(width * 1.414))
             self.score_lay.addWidget(w, 0, Qt.AlignmentFlag.AlignHCenter)
             self.pages.append(w)
         self._update_score_line(self.player.position)
+        self._show_score_sel()
+        self._update_clean_btn()
         if self.tr:
             self.info.setText(self._info_text())
 
@@ -583,7 +661,6 @@ class ScoresPage(QWidget):
 
     def _after_transcribe(self, tr: Transcription) -> None:
         self._raw_key = None
-        self._clean_undo = None
         self._refresh_list()
         if tr.stem == self.stem:
             self.tr = tr
@@ -614,6 +691,142 @@ class ScoresPage(QWidget):
     def _on_roll_sel(self, a: float, b: float) -> None:
         self._sel = (a, b)
         self.flag_btn.setEnabled(b > a and self.tr is not None)
+        self._show_score_sel()
+        self._update_clean_btn()
+
+    def _update_clean_btn(self) -> None:
+        a, b = self._sel
+        self.clean_btn.setText("🧹  Nettoyer la zone" if b > a else "🧹  Nettoyeur")
+        self.clean_btn.setEnabled(self.tr is not None)
+
+    # ------------------------------------------------------------------ sélection sur la partition
+    def _systems(self, page: int) -> list[list[tuple]]:
+        """Repères de la page regroupés par ligne (système), dans l'ordre de lecture."""
+        rows: dict[tuple, list] = {}
+        for c in self._cursor:
+            if c[1] == page:
+                rows.setdefault((round(c[3], 4), round(c[4], 4)), []).append(c)
+        return [sorted(v, key=lambda c: c[0]) for _k, v in sorted(rows.items())]
+
+    def _point_to_q(self, page: int, fx: float, fy: float) -> float | None:
+        rows = self._systems(page)
+        if not rows:
+            return None
+        row = min(rows, key=lambda r: 0.0 if r[0][3] <= fy <= r[0][4] else min(abs(fy - r[0][3]), abs(fy - r[0][4])))
+        xs = [c[2] for c in row]
+        qs = [c[0] for c in row]
+        if fx <= xs[0]:
+            return qs[0]
+        if fx >= xs[-1]:
+            after = [c[0] for c in self._cursor if c[0] > qs[-1]]
+            return min(after) if after else qs[-1] + 1.0
+        return float(np.interp(fx, xs, qs))
+
+    def _q_to_t(self, q: float) -> float:
+        ts, qs = self._tmap
+        return float(np.interp(q, qs, ts))
+
+    def _t_to_q(self, t: float) -> float:
+        ts, qs = self._tmap
+        return float(np.interp(t, ts, qs))
+
+    def _score_ready(self) -> bool:
+        return bool(self.pages and self._cursor and self._tmap is not None and len(self._tmap[0]))
+
+    def _page_pressed(self, w, fx: float, fy: float) -> None:
+        if not self._score_ready() or w not in self.pages:
+            return
+        q = self._point_to_q(self.pages.index(w), fx, fy)
+        self._drag = (q, q) if q is not None else None
+
+    def _page_dragged(self, w, fx: float, fy: float) -> None:
+        if not getattr(self, "_drag", None) or w not in self.pages:
+            return
+        q = self._point_to_q(self.pages.index(w), fx, fy)
+        if q is None:
+            return
+        self._drag = (self._drag[0], q)
+        a, b = sorted(self._drag)
+        self._set_sel_times(self._q_to_t(a), self._q_to_t(b))
+
+    def _page_released(self, w, fx: float, fy: float) -> None:
+        d = getattr(self, "_drag", None)
+        self._drag = None
+        if not d:
+            return
+        a, b = sorted(d)
+        if b - a < 0.25:                 # simple clic : on efface la sélection et la lecture part de là
+            self._set_sel_times(0.0, 0.0)
+            self.player.seek(self._q_to_t(a))
+            return
+        self._set_sel_times(self._q_to_t(a), self._q_to_t(b))
+
+    def _set_sel_times(self, a: float, b: float) -> None:
+        self.roll.sel = (a, b) if b > a else None
+        self.roll.update()
+        self._on_roll_sel(a, b)
+
+    def _show_score_sel(self) -> None:
+        a, b = getattr(self, "_sel", (0.0, 0.0))
+        if not self._score_ready() or b <= a:
+            for w in self.pages:
+                w.set_sel([])
+            return
+        qa, qb = self._t_to_q(a), self._t_to_q(b)
+        for pi, w in enumerate(self.pages):
+            rects = []
+            for row in self._systems(pi):
+                inside = [c for c in row if qa - 1e-6 <= c[0] < qb]
+                if not inside:
+                    continue
+                later = [c for c in row if c[0] >= qb]
+                x0 = inside[0][2] - 0.012
+                x1 = (later[0][2] - 0.006) if later else max(c[2] for c in row) + 0.03
+                rects.append((max(0.0, x0), min(1.0, x1), inside[0][3], inside[0][4]))
+            w.set_sel(rects)
+
+    # ------------------------------------------------------------------ nettoyeur
+    def _clean(self) -> None:
+        from musiparts.core.transcriber import auto_clean
+
+        if not self.tr or not self.project or not self.stem:
+            return
+        if self.tr.inst == "drums":
+            QMessageBox.information(self, "Nettoyeur", "Le Nettoyeur ne s'applique pas à la batterie.")
+            return
+        raw = self._raw()
+        if raw is None:
+            QMessageBox.information(self, "Nettoyeur", "L'analyse de l'enregistrement est introuvable pour cette "
+                                    "piste : cliquez sur « Refaire la transcription », puis relancez le Nettoyeur.")
+            return
+        a, b = self._sel
+        whole = b <= a
+        if whole:
+            r = QMessageBox.question(
+                self, "Nettoyer toute la partition ?",
+                "Aucun passage n'est sélectionné : le Nettoyeur va analyser et mettre au propre toute la "
+                "partition.\n\nVous pourrez revenir en arrière avec la flèche ↶.\n\n"
+                "Astuce : pour ne nettoyer qu'un passage, maintenez le clic sur la partition et glissez.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes)
+            if r != QMessageBox.StandardButton.Yes:
+                return
+        before = [tuple(n) for n in self.roll.notes]
+        cleaned, _report = auto_clean(self.project, before, raw, self.tr.inst, self.tr.params)
+        cleaned = [tuple(n) for n in cleaned]
+        if not whole:
+            inside = lambda n: a <= n[0] < b  # noqa: E731
+            cleaned = [n for n in before if not inside(n)] + [n for n in cleaned if inside(n)]
+        msg = _clean_summary(before, cleaned, None if whole else (a, b))
+        self.clean_msg.setVisible(True)
+        if sorted(cleaned) == sorted(before):
+            self.clean_msg.setText("🧹 Nettoyeur : " + ("ce passage" if not whole else "la partition")
+                                   + " est déjà propre, rien à corriger.")
+            return
+        self.roll._push_undo(before)
+        self.roll.notes = sorted(cleaned)
+        self.roll._after_history("nettoyage")
+        self.clean_msg.setText("🧹 " + msg[0].upper() + msg[1:])
 
     def _flag(self) -> None:
         if not self.tr:
@@ -753,42 +966,6 @@ class ScoresPage(QWidget):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _toggle_clean(self, on: bool) -> None:
-        from musiparts.core import settings
-        from musiparts.core.cleanup import clean_notes, describe
-        from musiparts.core.transcriber import auto_clean, notes_from_raw
-
-        settings.set("auto_clean", bool(on))
-        if not self.tr or not self.project or not self.stem:
-            return
-        raw = self._raw()
-        if raw is None or self.tr.inst == "drums":
-            self.info.setText(self._info_text() + "  ·  nettoyage : analyse indisponible, relancez la transcription")
-            return
-        before = list(self.roll.notes)
-        if on:
-            new, report = auto_clean(self.project, before, raw, self.tr.inst, self.tr.params)
-            msg = "nettoyage : " + describe(report)
-        else:
-            sc = self.project.scores.get(self.stem, {})
-            if self._clean_undo and sorted(self._clean_undo[1]) == sorted(before):
-                new = self._clean_undo[0]
-            elif sc.get("clean_report") and not sc.get("edited"):
-                new = notes_from_raw(raw, self.tr.params)       # la transcription d'origine, sans nettoyage
-            else:
-                self.info.setText(self._info_text() + "  ·  nettoyage désactivé pour les prochaines transcriptions")
-                return
-            msg = "nettoyage retiré"
-        new = [tuple(n) for n in new]
-        if sorted(new) == sorted(before):
-            self.info.setText(self._info_text() + f"  ·  {msg}")
-            return
-        self.roll._push_undo(before)
-        self.roll.notes = new
-        self.roll._after_history("nettoyage")
-        self._clean_undo = (before, new) if on else None
-        self.info.setText(self._info_text() + f"  ·  {msg}")
-
     def _on_edit(self, action: str, detail: dict) -> None:
         if not self.tr:
             return
@@ -846,6 +1023,7 @@ class ScoresPage(QWidget):
         self._update_note_tools()
 
     def _on_history(self, can_undo: bool, can_redo: bool) -> None:
+        self.back_btn.setEnabled(can_undo)
         self.undo_btn.setEnabled(can_undo)
         self.redo_btn.setEnabled(can_redo)
 
@@ -858,6 +1036,7 @@ class ScoresPage(QWidget):
         self.oct_up.setVisible(not drums)
         self.undo_btn.setEnabled(bool(self.roll._undo))
         self.redo_btn.setEnabled(bool(self.roll._redo))
+        self.back_btn.setEnabled(bool(self.roll._undo))
 
     def _apply_grid(self) -> None:
         """Aimante l'édition sur la grille rythmique de la partition (double croche)."""
